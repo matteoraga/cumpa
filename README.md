@@ -31,7 +31,13 @@ CUMPA_DB=demo.db npm start
 
 Apri http://localhost:8787. Il database di prova ha tre utenti, con password pubbliche stampate dal comando `seed`: usali solo in locale.
 
-Con l'utente amministratore trovi la scheda **Gestione**: eventi, menu, utenti e incassi.
+Con l'utente amministratore trovi la scheda **Gestione**: eventi, menu, stampanti, utenti e incassi.
+
+## Stampa delle comande
+
+Sul Raspberry Pi il server stampa da solo sulle termiche ESC/POS (58 o 80 mm): USB (`usb` o `/dev/usb/lp0`) o di rete (`192.168.1.50`, porta 9100). Ogni ordine fa un foglio per stampante; le categorie senza stampante usano la predefinita. Le comande stanno in una coda nel database: se la stampante è spenta o senza carta si riprova da sola, e dalla cassa si può ristampare.
+
+Per provare senza stampante usa il collegamento `prova`: i fogli finiscono come file di testo in `CUMPA_CARTELLA_PROVA`. `CUMPA_STAMPA=0` spegne la stampa su quel server.
 
 Su un database nuovo, al primo avvio il server stampa un codice monouso per creare l'amministratore.
 

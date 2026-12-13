@@ -142,3 +142,18 @@ test('chiudere un evento ferma la cassa', async () => {
   const r = await chiama('/api/ordini', { corpo: { metodo: 'contanti', righe: [{ prodottoId: birra, quantita: 1 }] }, cookie: cookieCassa });
   assert.equal(r.status, 409);
 });
+
+test('stampa: le stampanti le gestisce solo admin, la ristampa la cassa', async () => {
+  await preparaFesta();
+  await creaUtente(db, { username: 'capo', password: 'password-capo', ruolo: 'admin' });
+  const cookieAdmin = await accedi('capo', 'password-capo');
+  const cookieCassa = await accedi('cassa', 'password-cassa');
+  assert.equal((await chiama('/api/stampanti', { corpo: { nome: 'Bar', indirizzo: 'prova' }, cookie: cookieCassa })).status, 403);
+  assert.equal((await chiama('/api/stampanti', { corpo: { nome: 'Bar', indirizzo: '8.8.8.8' }, cookie: cookieAdmin })).status, 400);
+  assert.equal((await chiama('/api/stampanti', { corpo: { nome: 'Bar', indirizzo: 'prova' }, cookie: cookieAdmin })).status, 201);
+
+  const ordine = await (await chiama('/api/ordini', { corpo: { metodo: 'contanti', righe: [{ prodottoId: birra, quantita: 1 }] }, cookie: cookieCassa })).json();
+  const [stampante] = await (await chiama('/api/stampanti', { cookie: cookieAdmin })).json();
+  assert.equal(stampante.inCoda, 1);
+  assert.equal((await chiama(`/api/ordini/${ordine.id}/ristampa`, { corpo: {}, cookie: cookieCassa })).status, 200);
+});

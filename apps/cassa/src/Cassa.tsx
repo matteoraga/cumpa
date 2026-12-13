@@ -14,6 +14,8 @@ import { TabList, Tab } from '@astryxdesign/core/TabList';
 import { Dialog } from '@astryxdesign/core/Dialog';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Divider } from '@astryxdesign/core/Divider';
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import { Icon } from '@astryxdesign/core/Icon';
 import { api, centesimi, euro, type Categoria, type Evento, type Ordine, type Prodotto } from './api.ts';
 
 const SCONTRINI = ['1', '2', '3'] as const;
@@ -202,7 +204,12 @@ export function Cassa({ evento }: { evento: Evento | null }) {
                     </List>
                   )}
                   <Divider />
-                  <UltimiOrdini ordini={ultimi} onAnnulla={(o) => azione(() => api.annulla(o.id))} onConsegna={(o) => azione(() => api.consegna(o.id))} />
+                  <UltimiOrdini
+                    ordini={ultimi}
+                    onAnnulla={(o) => azione(() => api.annulla(o.id))}
+                    onConsegna={(o) => azione(() => api.consegna(o.id))}
+                    onRistampa={(o) => azione(() => api.ristampa(o.id))}
+                  />
                 </VStack>
               </LayoutContent>
             }
@@ -278,26 +285,43 @@ function riepilogo(o: Ordine): string {
   return [...conteggi].map(([nome, q]) => `${q} ${nome}`).join(', ');
 }
 
-function UltimiOrdini({ ordini, onAnnulla, onConsegna }: { ordini: Ordine[]; onAnnulla: (o: Ordine) => void; onConsegna: (o: Ordine) => void }) {
+function UltimiOrdini({
+  ordini,
+  onAnnulla,
+  onConsegna,
+  onRistampa,
+}: {
+  ordini: Ordine[];
+  onAnnulla: (o: Ordine) => void;
+  onConsegna: (o: Ordine) => void;
+  onRistampa: (o: Ordine) => void;
+}) {
   if (ordini.length === 0) return null;
   return (
     <List header={<Heading level={3}>Ultimi ordini</Heading>} hasDividers>
       {ordini.map((o) => {
         const iniziato = o.righe.some((r) => r.statoCucina === 'preparazione' || r.statoCucina === 'pronto');
+        const azioni = [
+          ...(o.stampa !== 'nessuna' ? [{ label: 'Ristampa comanda', onClick: () => onRistampa(o) }] : []),
+          ...(o.stato === 'attivo' && !iniziato ? [{ label: 'Annulla ordine', variant: 'destructive' as const, onClick: () => onAnnulla(o) }] : []),
+        ];
         return (
           <Item
             key={o.id}
             label={`N. ${o.numero} · ${euro(o.totaleCent)}`}
             description={riepilogo(o)}
             endContent={
-              o.stato === 'attivo' ? (
-                <HStack gap={1}>
+              <HStack gap={1} vAlign="center">
+                {o.stampa === 'errore' && <Badge variant="error" label="Non stampato" />}
+                {o.stato === 'attivo' ? (
                   <Button label="Consegnato" size="sm" onClick={() => onConsegna(o)} />
-                  {!iniziato && <Button label="Annulla" variant="destructive" size="sm" onClick={() => onAnnulla(o)} />}
-                </HStack>
-              ) : (
-                <Badge label={o.stato === 'annullato' ? 'Annullato' : 'Consegnato'} variant={o.stato === 'annullato' ? 'error' : 'neutral'} />
-              )
+                ) : (
+                  <Badge label={o.stato === 'annullato' ? 'Annullato' : 'Consegnato'} variant={o.stato === 'annullato' ? 'error' : 'neutral'} />
+                )}
+                {azioni.length > 0 && (
+                  <DropdownMenu button={{ label: `Altre azioni per l'ordine ${o.numero}`, size: 'sm', variant: 'ghost', isIconOnly: true, icon: <Icon icon="moreHorizontal" /> }} alignment="end" items={azioni} />
+                )}
+              </HStack>
             }
           />
         );

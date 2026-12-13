@@ -23,9 +23,22 @@ export type CategoriaGestione = {
   id: string;
   nome: string;
   inCucina: boolean;
-  destinazioneStampa: string | null;
+  stampanteId: string | null;
   attiva: boolean;
   prodotti: ProdottoGestione[];};
+export type Stampante = {
+  id: string;
+  nome: string;
+  indirizzo: string;
+  colonne: number;
+  taglio: boolean;
+  predefinita: boolean;
+  attiva: boolean;
+  ultimoErrore: string | null;
+  ultimaStampaAt: string | null;
+  inCoda: number;
+};
+export type DatiStampante = Pick<Stampante, 'nome' | 'indirizzo' | 'colonne' | 'taglio' | 'predefinita'>;
 export type Report = {
   ordini: number;
   totaleCent: number;
@@ -53,6 +66,7 @@ export type Ordine = {
   metodo: string;
   stato: 'attivo' | 'consegnato' | 'annullato';
   creatoAt: string;
+  stampa: 'nessuna' | 'attesa' | 'fatta' | 'errore';
   righe: { nome: string; quantita: number; prezzoCent: number; statoCucina: string | null }[];};
 export type PezzoCucina = {
   id: string;
@@ -106,7 +120,7 @@ export const api = {
   disattivaEvento: (id: string) => chiama<void>(`/eventi/${id}/disattiva`, 'POST'),
   report: (id: string) => chiama<Report>(`/eventi/${id}/report`),
   menuCompleto: () => chiama<{ categorie: CategoriaGestione[] }>('/gestione/menu'),
-  creaCategoria: (dati: { nome: string; inCucina: boolean; destinazioneStampa: string | null }) =>
+  creaCategoria: (dati: { nome: string; inCucina: boolean; stampanteId: string | null }) =>
     chiama<CategoriaGestione>('/categorie', 'POST', dati),
   aggiornaCategoria: (id: string, dati: Partial<Omit<CategoriaGestione, 'id' | 'prodotti'>>) =>
     chiama<CategoriaGestione>(`/categorie/${id}`, 'PATCH', dati),
@@ -114,6 +128,12 @@ export const api = {
     chiama<ProdottoGestione>('/prodotti', 'POST', dati),
   aggiornaProdotto: (id: string, dati: Partial<Pick<ProdottoGestione, 'nome' | 'prezzoCent' | 'colore' | 'attivo' | 'esaurito'>>) =>
     chiama<ProdottoGestione>(`/prodotti/${id}`, 'PATCH', dati),
+  ristampa: (id: string) => chiama<{ comande: number }>(`/ordini/${id}/ristampa`, 'POST'),
+  stampanti: () => chiama<Stampante[]>('/stampanti'),
+  creaStampante: (dati: DatiStampante) => chiama<Stampante>('/stampanti', 'POST', dati),
+  aggiornaStampante: (id: string, dati: Partial<DatiStampante & { attiva: boolean }>) => chiama<Stampante>(`/stampanti/${id}`, 'PATCH', dati),
+  provaStampante: (id: string) => chiama<void>(`/stampanti/${id}/prova`, 'POST'),
+  svuotaCoda: (id: string) => chiama<{ tolte: number }>(`/stampanti/${id}/svuota`, 'POST'),
   utenti: () => chiama<UtenteGestione[]>('/utenti'),
   creaUtente: (dati: { username: string; password: string; ruolo: Ruolo; categorieCassa: string[] | null }) =>
     chiama<Utente>('/utenti', 'POST', dati),

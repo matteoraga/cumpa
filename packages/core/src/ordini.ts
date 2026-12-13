@@ -1,6 +1,7 @@
 import type { Db, Statement } from './db.ts';
 import { conflitto, nonTrovato, richiesta, vietato } from './errori.ts';
 import { eventoAttivo } from './menu.ts';
+import { accodaComande, stampantiPerCategoria, statiStampa, type StatoStampa } from './stampa.ts';
 import type { Utente } from './utenti.ts';
 
 export type Metodo = 'contanti' | 'satispay' | 'carta' | 'paypal';
@@ -38,7 +39,6 @@ interface ProdottoPerOrdine {
   categoria_nome: string;
   categoria_attiva: number;
   in_cucina: number;
-  destinazione_stampa: string | null;
 }
 
 /** Valida e unisce le righe dello stesso prodotto. */
@@ -76,7 +76,7 @@ export async function creaOrdine(
       await db.all<ProdottoPerOrdine>(
         `SELECT p.id, p.nome, p.prezzo_cent, p.attivo, p.esaurito,
                 c.id AS categoria_id, c.nome AS categoria_nome, c.attiva AS categoria_attiva,
-                c.in_cucina, c.destinazione_stampa
+                c.in_cucina
          FROM prodotti p JOIN categorie c ON c.id = p.categoria_id
          WHERE p.id IN (${ids.map(() => '?').join(', ')})`,
         ids,
@@ -96,6 +96,7 @@ export async function creaOrdine(
     totaleCent += p.prezzo_cent * r.quantita;
   }
 
+  const stampanti = await stampantiPerCategoria(db, [...new Set([...prodotti.values()].map((p) => p.categoria_id))]);
   const ordineId = crypto.randomUUID();
   // Il numero si calcola nella stessa istruzione dell'inserimento: SQLite scrive
   // una transazione alla volta, quindi due casse non ottengono mai lo stesso numero.
@@ -108,11 +109,11 @@ export async function creaOrdine(
     },
   ];
   const inserisciRiga = `INSERT INTO ordine_righe
-    (id, ordine_id, prodotto_id, nome, categoria, in_cucina, destinazione_stampa, prezzo_cent, quantita, stato_cucina)
+    (id, ordine_id, prodotto_id, nome, categoria, in_cucina, stampante_id, prezzo_cent, quantita, stato_cucina)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   for (const r of righe) {
     const p = prodotti.get(r.prodottoId)!;
-    const base = [p.id, p.nome, p.categoria_nome, p.in_cucina, p.destinazione_stampa, p.prezzo_cent];
+    const base = [p.id, p.nome, p.categoria_nome, p.in_cucina, stampanti.get(p.categoria_id) ?? null, p.prezzo_cent];
     if (p.in_cucina === 1) {
       // In cucina si lavora un pezzo alla volta: una riga per pezzo
       for (let i = 0; i < r.quantita; i++) {
@@ -122,6 +123,9 @@ export async function creaOrdine(
       istruzioni.push({ sql: inserisciRiga, params: [crypto.randomUUID(), ordineId, ...base, r.quantita, null] });
     }
   }
+
+  // Pagato alla cassa: la comanda va in coda insieme all'ordine, nella stessa transazione
+  istruzioni.push(...accodaComande(ordineId, [...stampanti.values()].filter((x): x is string => x !== null)));
 
   const risultati = await db.batch(istruzioni);
   const numero = Number(risultati[0]?.[0]?.numero);
@@ -135,6 +139,7 @@ export interface OrdineDettaglio {
   metodo: Metodo;
   stato: StatoOrdine;
   creatoAt: string;
+  stampa: StatoStampa;
   righe: { nome: string; categoria: string; quantita: number; prezzoCent: number; statoCucina: StatoCucina | null }[];
 }
 
@@ -151,8 +156,10 @@ export async function ultimiOrdini(db: Db, limite = 20): Promise<OrdineDettaglio
      WHERE ordine_id IN (${ordini.map(() => '?').join(', ')})`,
     ordini.map((o) => o.id),
   );
+  const stampe = await statiStampa(db, ordini.map((o) => o.id));
   return ordini.map((o) => ({
     id: o.id,
+    stampa: stampe.get(o.id) ?? 'nessuna',
     numero: o.numero,
     totaleCent: o.totale_cent,
     metodo: o.metodo,

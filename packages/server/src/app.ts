@@ -15,6 +15,13 @@ import {
   ErroreCumpa,
   aggiornaCategoria,
   aggiornaProdotto,
+  aggiornaStampante,
+  accodaProva,
+  contaInCoda,
+  creaStampante,
+  elencoStampanti,
+  ristampaOrdine,
+  svuotaCoda,
   aggiornaUtente,
   disattivaEvento,
   elencoUtenti,
@@ -163,6 +170,11 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
     return c.body(null, 204);
   });
 
+  app.post('/api/ordini/:id/ristampa', async (c) => {
+    ruolo(c, 'cassa');
+    return c.json({ comande: await ristampaOrdine(db, c.req.param('id')) });
+  });
+
   app.post('/api/ordini/:id/consegna', async (c) => {
     ruolo(c, 'cassa', 'cucina');
     await consegnaOrdine(db, c.req.param('id'));
@@ -222,7 +234,7 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
   app.post('/api/categorie', async (c) => {
     ruolo(c, 'admin');
     const dati = await leggiJson(c);
-    return c.json(await creaCategoria(db, { nome: dati.nome, inCucina: dati.inCucina, destinazioneStampa: dati.destinazioneStampa }), 201);
+    return c.json(await creaCategoria(db, { nome: dati.nome, inCucina: dati.inCucina, stampanteId: dati.stampanteId }), 201);
   });
 
   app.get('/api/gestione/menu', async (c) => {
@@ -255,6 +267,37 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
       categorieCassa: Array.isArray(dati.categorieCassa) ? dati.categorieCassa.map(String) : null,
     });
     return c.json(utente, 201);
+  });
+
+  app.get('/api/stampanti', async (c) => {
+    ruolo(c, 'admin');
+    const inCoda = await contaInCoda(db);
+    return c.json((await elencoStampanti(db)).map((s) => ({ ...s, inCoda: inCoda.get(s.id) ?? 0 })));
+  });
+
+  app.post('/api/stampanti', async (c) => {
+    ruolo(c, 'admin');
+    const dati = await leggiJson(c);
+    return c.json(
+      await creaStampante(db, { nome: dati.nome, indirizzo: dati.indirizzo, colonne: dati.colonne, taglio: dati.taglio, predefinita: dati.predefinita }),
+      201,
+    );
+  });
+
+  app.patch('/api/stampanti/:id', async (c) => {
+    ruolo(c, 'admin');
+    return c.json(await aggiornaStampante(db, c.req.param('id'), await leggiJson(c)));
+  });
+
+  app.post('/api/stampanti/:id/prova', async (c) => {
+    ruolo(c, 'admin');
+    await accodaProva(db, c.req.param('id'));
+    return c.body(null, 202);
+  });
+
+  app.post('/api/stampanti/:id/svuota', async (c) => {
+    ruolo(c, 'admin');
+    return c.json({ tolte: await svuotaCoda(db, c.req.param('id')) });
   });
 
   app.get('/api/utenti', async (c) => {

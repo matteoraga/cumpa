@@ -25,11 +25,13 @@ import {
   type Evento,
   type ProdottoGestione,
   type Report,
+  type DatiStampante,
+  type Stampante,
   type Ruolo,
   type UtenteGestione,
 } from './api.ts';
 
-type Sezione = 'eventi' | 'menu' | 'utenti' | 'report';
+type Sezione = 'eventi' | 'menu' | 'stampanti' | 'utenti' | 'report';
 const NOMI_RUOLI: Record<Ruolo, string> = { admin: 'Amministratore', cassa: 'Cassa', cucina: 'Cucina' };
 const OPZIONI_RUOLI = (Object.keys(NOMI_RUOLI) as Ruolo[]).map((r) => ({ value: r, label: NOMI_RUOLI[r] }));
 const OPZIONI_COLORI = COLORI.map((c) => ({ value: c, label: NOMI_COLORI[c] }));
@@ -66,11 +68,13 @@ export function Gestione({ onCambioEvento }: { onCambioEvento: () => void }) {
       <TabList value={sezione} onChange={(v) => setSezione(v as Sezione)}>
         <Tab value="eventi" label="Eventi" />
         <Tab value="menu" label="Menu" />
+        <Tab value="stampanti" label="Stampanti" />
         <Tab value="utenti" label="Utenti" />
         <Tab value="report" label="Incassi" />
       </TabList>
       {sezione === 'eventi' && <Eventi onCambioEvento={onCambioEvento} />}
       {sezione === 'menu' && <Menu />}
+      {sezione === 'stampanti' && <Stampanti />}
       {sezione === 'utenti' && <Utenti />}
       {sezione === 'report' && <Incassi />}
     </VStack>
@@ -178,8 +182,17 @@ type FinestraMenu = { tipo: 'categoria'; categoria?: CategoriaGestione } | { tip
 
 function Menu() {
   const [categorie, setCategorie] = useState<CategoriaGestione[]>([]);
+  const [stampanti, setStampanti] = useState<Stampante[]>([]);
   const [finestra, setFinestra] = useState<FinestraMenu>(null);
-  const ricarica = useCallback(async () => setCategorie((await api.menuCompleto()).categorie), []);
+  const ricarica = useCallback(async () => {
+    const [m, st] = await Promise.all([api.menuCompleto(), api.stampanti()]);
+    setCategorie(m.categorie);
+    setStampanti(st);
+  }, []);
+  const stampaDi = (c: CategoriaGestione) => {
+    const s = stampanti.find((x) => x.id === c.stampanteId && x.attiva) ?? stampanti.find((x) => x.predefinita && x.attiva);
+    return s ? `Stampa: ${s.nome}` : stampanti.length ? 'Non stampa' : null;
+  };
   const { esegui, banner } = useAzione(ricarica);
   useEffect(() => {
     void ricarica();
@@ -198,7 +211,7 @@ function Menu() {
             <HStack gap={3} vAlign="center">
               <Heading level={2}>{c.nome}</Heading>
               {c.inCucina && <Badge variant="info" label="Va in cucina" />}
-              {c.destinazioneStampa && <Text color="secondary">Stampa: {c.destinazioneStampa}</Text>}
+              {stampaDi(c) && <Text color="secondary">{stampaDi(c)}</Text>}
             </HStack>
             <HStack gap={2} vAlign="center">
               <Switch label="In vendita" size="sm" value={c.attiva} onChange={(v) => esegui(() => api.aggiornaCategoria(c.id, { attiva: v }))} />
@@ -263,6 +276,7 @@ function Menu() {
       {finestra?.tipo === 'categoria' && (
         <FinestraCategoria
           categoria={finestra.categoria}
+          stampanti={stampanti}
           onClose={() => setFinestra(null)}
           onSalva={async (dati) => {
             const ok = await esegui(() => (finestra.categoria ? api.aggiornaCategoria(finestra.categoria.id, dati) : api.creaCategoria(dati)));
@@ -286,25 +300,39 @@ function Menu() {
   );
 }
 
+const PREDEFINITA = '__predefinita__';
+
 function FinestraCategoria(props: {
   categoria?: CategoriaGestione;
+  stampanti: Stampante[];
   onClose: () => void;
-  onSalva: (dati: { nome: string; inCucina: boolean; destinazioneStampa: string | null }) => void;
+  onSalva: (dati: { nome: string; inCucina: boolean; stampanteId: string | null }) => void;
 }) {
   const [nome, setNome] = useState(props.categoria?.nome ?? '');
   const [inCucina, setInCucina] = useState(props.categoria?.inCucina ?? false);
-  const [stampa, setStampa] = useState(props.categoria?.destinazioneStampa ?? '');
+  const [stampa, setStampa] = useState(props.categoria?.stampanteId ?? PREDEFINITA);
+  const predefinita = props.stampanti.find((x) => x.predefinita);
   return (
     <Modulo
       titolo={props.categoria ? `Modifica ${props.categoria.nome}` : 'Nuova categoria'}
       isOpen
       onClose={props.onClose}
       isValido={nome.trim() !== ''}
-      onInvia={() => props.onSalva({ nome: nome.trim(), inCucina, destinazioneStampa: stampa.trim() || null })}
+      onInvia={() => props.onSalva({ nome: nome.trim(), inCucina, stampanteId: stampa === PREDEFINITA ? null : stampa })}
     >
       <TextInput label="Nome" value={nome} onChange={setNome} placeholder="Pizze" isRequired />
       <Switch label="Va in cucina" description="Ogni pezzo compare nella schermata della cucina" value={inCucina} onChange={setInCucina} />
-      <TextInput label="Stampa su" value={stampa} onChange={setStampa} placeholder="Bar" description="Nome della stampante dove esce la comanda (facoltativo)" isOptional />
+      {props.stampanti.length > 0 && (
+        <Selector
+          label="Stampa le comande su"
+          options={[
+            { value: PREDEFINITA, label: predefinita ? `Stampante predefinita (${predefinita.nome})` : 'Stampante predefinita' },
+            ...props.stampanti.map((x) => ({ value: x.id, label: x.nome })),
+          ]}
+          value={stampa}
+          onChange={(v) => v && setStampa(v)}
+        />
+      )}
     </Modulo>
   );
 }
@@ -336,6 +364,156 @@ function FinestraProdotto(props: {
         isRequired
       />
       <Selector label="Colore del tasto" options={OPZIONI_COLORI} value={colore} onChange={(v) => v && setColore(v as Colore)} />
+    </Modulo>
+  );
+}
+
+// ── Stampanti ───────────────────────────────────────────────────────────
+
+const CARTE = [
+  { value: '32', label: '58 mm (32 caratteri)' },
+  { value: '42', label: '80 mm, carattere grande (42)' },
+  { value: '48', label: '80 mm (48 caratteri)' },
+];
+const ora = (iso: string) => new Date(iso).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+
+function Stampanti() {
+  const [stampanti, setStampanti] = useState<Stampante[]>([]);
+  const [finestra, setFinestra] = useState<{ stampante?: Stampante } | null>(null);
+  const [avviso, setAvviso] = useState<string | null>(null);
+  const ricarica = useCallback(async () => setStampanti(await api.stampanti()), []);
+  const { esegui, banner } = useAzione(ricarica);
+  useEffect(() => {
+    void ricarica();
+    // Lo stato delle stampanti cambia da solo (errori, coda): si aggiorna spesso
+    const timer = setInterval(() => void ricarica().catch(() => undefined), 3_000);
+    return () => clearInterval(timer);
+  }, [ricarica]);
+
+  return (
+    <VStack gap={3}>
+      {banner}
+      {avviso && <Banner status="success" title={avviso} onDismiss={() => setAvviso(null)} />}
+      <HStack hAlign="between" vAlign="center" gap={3}>
+        <Text color="secondary">
+          Ogni ordine stampa un foglio per stampante. Le categorie senza una stampante propria usano la predefinita.
+        </Text>
+        <Button label="Nuova stampante" variant="primary" onClick={() => setFinestra({})} />
+      </HStack>
+      {stampanti.length === 0 ? (
+        <Text color="secondary">Nessuna stampante: gli ordini non stampano comande.</Text>
+      ) : (
+        <Table
+          data={stampanti}
+          idKey="id"
+          columns={[
+            {
+              key: 'nome',
+              header: 'Stampante',
+              renderCell: (x: Stampante) => (
+                <HStack gap={2} vAlign="center">
+                  <Text weight="semibold">{x.nome}</Text>
+                  {x.predefinita && <Badge variant="info" label="Predefinita" />}
+                </HStack>
+              ),
+            },
+            { key: 'indirizzo', header: 'Collegamento', renderCell: (x: Stampante) => (x.indirizzo === 'prova' ? 'Prova (file su disco)' : x.indirizzo.toUpperCase() === 'USB' ? 'USB' : x.indirizzo) },
+            {
+              key: 'stato',
+              header: 'Stato',
+              width: proportional(2),
+              renderCell: (x: Stampante) =>
+                !x.attiva ? (
+                  <Text color="secondary">Spenta</Text>
+                ) : x.ultimoErrore ? (
+                  <VStack gap={0.5}>
+                    <Badge variant="error" label={`Errore${x.inCoda ? `, ${x.inCoda} in coda` : ''}`} />
+                    <Text color="secondary">{x.ultimoErrore}</Text>
+                  </VStack>
+                ) : x.inCoda ? (
+                  <Badge variant="warning" label={`${x.inCoda} in coda`} />
+                ) : (
+                  <Text color="secondary">{x.ultimaStampaAt ? `Pronta, ultima stampa alle ${ora(x.ultimaStampaAt)}` : 'Pronta'}</Text>
+                ),
+            },
+            {
+              key: 'attiva',
+              header: 'Accesa',
+              renderCell: (x: Stampante) => (
+                <Switch label={`${x.nome} accesa`} isLabelHidden size="sm" value={x.attiva} onChange={(v) => esegui(() => api.aggiornaStampante(x.id, { attiva: v }))} />
+              ),
+            },
+            {
+              key: 'azioni',
+              header: '',
+              align: 'end',
+              width: pixel(320),
+              renderCell: (x: Stampante) => (
+                <HStack gap={1} hAlign="end">
+                  {x.inCoda > 0 && (
+                    <Button
+                      label={`Svuota la coda di ${x.nome}`}
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => esegui(async () => setAvviso(`${(await api.svuotaCoda(x.id)).tolte} comande tolte dalla coda di ${x.nome}`))}
+                    >
+                      Svuota coda
+                    </Button>
+                  )}
+                  <Button label={`Stampa una prova su ${x.nome}`} size="sm" onClick={() => esegui(async () => {
+                    await api.provaStampante(x.id);
+                    setAvviso(`Foglio di prova inviato a ${x.nome}`);
+                  })}>
+                    Prova
+                  </Button>
+                  <Button label={`Modifica ${x.nome}`} size="sm" variant="ghost" onClick={() => setFinestra({ stampante: x })}>
+                    Modifica
+                  </Button>
+                </HStack>
+              ),
+            },
+          ]}
+        />
+      )}
+      {finestra && (
+        <FinestraStampante
+          stampante={finestra.stampante}
+          onClose={() => setFinestra(null)}
+          onSalva={async (dati) => {
+            const ok = await esegui(() => (finestra.stampante ? api.aggiornaStampante(finestra.stampante.id, dati) : api.creaStampante(dati)));
+            if (ok) setFinestra(null);
+          }}
+        />
+      )}
+    </VStack>
+  );
+}
+
+function FinestraStampante(props: { stampante?: Stampante; onClose: () => void; onSalva: (dati: DatiStampante) => void }) {
+  const [nome, setNome] = useState(props.stampante?.nome ?? '');
+  const [indirizzo, setIndirizzo] = useState(props.stampante?.indirizzo ?? 'usb');
+  const [colonne, setColonne] = useState(String(props.stampante?.colonne ?? 32));
+  const [taglio, setTaglio] = useState(props.stampante?.taglio ?? true);
+  const [predefinita, setPredefinita] = useState(props.stampante?.predefinita ?? false);
+  return (
+    <Modulo
+      titolo={props.stampante ? `Modifica ${props.stampante.nome}` : 'Nuova stampante'}
+      isOpen
+      onClose={props.onClose}
+      isValido={nome.trim() !== '' && indirizzo.trim() !== ''}
+      onInvia={() => props.onSalva({ nome: nome.trim(), indirizzo: indirizzo.trim(), colonne: Number(colonne), taglio, predefinita })}
+    >
+      <TextInput label="Nome" value={nome} onChange={setNome} placeholder="Bar" description="Esce in grande sulla comanda quando l'ordine va su più stampanti" isRequired />
+      <TextInput
+        label="Collegamento"
+        value={indirizzo}
+        onChange={setIndirizzo}
+        description="usb per quella attaccata al Raspberry, l’IP per una di rete (192.168.1.50), prova per salvare i fogli su disco"
+        isRequired
+      />
+      <Selector label="Carta" options={CARTE.some((c) => c.value === colonne) ? CARTE : [...CARTE, { value: colonne, label: `${colonne} caratteri` }]} value={colonne} onChange={(v) => v && setColonne(v)} />
+      <Switch label="Ha la taglierina" description="Senza, si aspettano 4 secondi tra due comande per strapparle" value={taglio} onChange={setTaglio} />
+      <Switch label="Predefinita" description="Stampa le categorie che non hanno una stampante propria" value={predefinita} onChange={setPredefinita} />
     </Modulo>
   );
 }

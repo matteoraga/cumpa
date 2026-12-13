@@ -38,7 +38,7 @@ beforeEach(async () => {
   await migra(db);
   cassa = await creaUtente(db, { username: 'cassa1', password: 'password-lunga-1', ruolo: 'cassa' });
   const cucina = await creaCategoria(db, { nome: 'Pizze', inCucina: true });
-  const bevande = await creaCategoria(db, { nome: 'Bevande', destinazioneStampa: 'Bar' });
+  const bevande = await creaCategoria(db, { nome: 'Bevande' });
   catBevande = bevande.id;
   pizza = (await creaProdotto(db, { categoriaId: cucina.id, nome: 'Margherita', prezzoCent: 700 })).id;
   birra = (await creaProdotto(db, { categoriaId: bevande.id, nome: 'Birra', prezzoCent: 450 })).id;

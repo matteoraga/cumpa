@@ -4,6 +4,9 @@
  *   CUMPA_DB     percorso del database SQLite (predefinito: ./cumpa.db)
  *   PORT         porta HTTP (predefinita: 8787)
  *   CUMPA_STATIC cartella dell'interfaccia compilata (predefinita: apps/cassa/dist)
+ *   CUMPA_STAMPA "0" per non stampare da questo server (predefinito: stampa)
+ *   CUMPA_FUSO   fuso orario delle comande (predefinito: Europe/Rome)
+ *   CUMPA_CARTELLA_PROVA dove la stampante "prova" salva i fogli (predefinita: ./stampe-prova)
  */
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -13,6 +16,7 @@ import { relative } from 'node:path';
 import { contaUtenti } from '@cumpa/core';
 import { apriDatabase, migra } from '@cumpa/core/node';
 import { creaApp } from './app.ts';
+import { avviaStampa } from './stampa.ts';
 
 const percorsoDb = process.env.CUMPA_DB ?? 'cumpa.db';
 const porta = Number(process.env.PORT ?? 8787);
@@ -44,6 +48,11 @@ if (existsSync(cartellaStatica)) {
   app.get('*', (c) => c.html(readFileSync(`${cartellaStatica}/index.html`, 'utf8')));
 } else {
   console.log(`Interfaccia non compilata (${cartellaStatica}): solo API. In sviluppo usa "npm run dev".`);
+}
+
+if (process.env.CUMPA_STAMPA !== '0') {
+  avviaStampa(db, { fusoOrario: process.env.CUMPA_FUSO, cartellaProva: process.env.CUMPA_CARTELLA_PROVA });
+  console.log('Stampa delle comande attiva');
 }
 
 serve({ fetch: app.fetch, port: porta }, (info) => {

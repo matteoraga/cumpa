@@ -6,7 +6,8 @@ export interface Categoria {
   id: string;
   nome: string;
   inCucina: boolean;
-  destinazioneStampa: string | null;
+  /** Stampante delle comande; null = la predefinita */
+  stampanteId: string | null;
   posizione: number;
   attiva: boolean;
 }
@@ -91,7 +92,7 @@ interface RigaCategoria {
   id: string;
   nome: string;
   in_cucina: number;
-  destinazione_stampa: string | null;
+  stampante_id: string | null;
   posizione: number;
   attiva: number;
 }
@@ -110,7 +111,7 @@ const categoria = (r: RigaCategoria): Categoria => ({
   id: r.id,
   nome: r.nome,
   inCucina: r.in_cucina === 1,
-  destinazioneStampa: r.destinazione_stampa,
+  stampanteId: r.stampante_id,
   posizione: r.posizione,
   attiva: r.attiva === 1,
 });
@@ -125,20 +126,27 @@ const prodotto = (r: RigaProdotto): Prodotto => ({
   esaurito: r.esaurito === 1,
 });
 
+/** null o l'id di una stampante esistente */
+async function idStampante(db: Db, valore: unknown): Promise<string | null> {
+  if (valore === null || valore === '' || valore === undefined) return null;
+  if (typeof valore !== 'string' || !(await db.get('SELECT id FROM stampanti WHERE id = ?', [valore]))) throw nonTrovato('stampante_non_trovata');
+  return valore;
+}
+
 export async function creaCategoria(
   db: Db,
-  dati: { nome: unknown; inCucina?: unknown; destinazioneStampa?: unknown },
+  dati: { nome: unknown; inCucina?: unknown; stampanteId?: unknown },
 ): Promise<Categoria> {
   const nome = testo(dati.nome, 'nome', 50);
   if (await db.get('SELECT id FROM categorie WHERE nome = ?', [nome])) throw conflitto('categoria_esistente', 'Categoria già presente');
-  const destinazione = typeof dati.destinazioneStampa === 'string' && dati.destinazioneStampa.trim() ? dati.destinazioneStampa.trim().slice(0, 50) : null;
+  const stampanteId = await idStampante(db, dati.stampanteId);
   const posizione = (await db.get<{ p: number }>('SELECT COALESCE(MAX(posizione), 0) + 1 AS p FROM categorie'))?.p ?? 1;
   const id = crypto.randomUUID();
   await db.run(
-    'INSERT INTO categorie (id, nome, in_cucina, destinazione_stampa, posizione) VALUES (?, ?, ?, ?, ?)',
-    [id, nome, dati.inCucina ? 1 : 0, destinazione, posizione],
+    'INSERT INTO categorie (id, nome, in_cucina, stampante_id, posizione) VALUES (?, ?, ?, ?, ?)',
+    [id, nome, dati.inCucina ? 1 : 0, stampanteId, posizione],
   );
-  return { id, nome, inCucina: Boolean(dati.inCucina), destinazioneStampa: destinazione, posizione, attiva: true };
+  return { id, nome, inCucina: Boolean(dati.inCucina), stampanteId, posizione, attiva: true };
 }
 
 export async function creaProdotto(
@@ -191,7 +199,7 @@ export async function aggiornaProdotto(
 export async function aggiornaCategoria(
   db: Db,
   id: string,
-  dati: { nome?: unknown; inCucina?: unknown; destinazioneStampa?: unknown; attiva?: unknown },
+  dati: { nome?: unknown; inCucina?: unknown; stampanteId?: unknown; attiva?: unknown },
 ): Promise<Categoria> {
   const r = await db.get<RigaCategoria>('SELECT * FROM categorie WHERE id = ?', [id]);
   if (!r) throw nonTrovato('categoria_non_trovata');
@@ -203,18 +211,13 @@ export async function aggiornaCategoria(
     ...r,
     nome,
     in_cucina: dati.inCucina !== undefined ? (dati.inCucina ? 1 : 0) : r.in_cucina,
-    destinazione_stampa:
-      dati.destinazioneStampa !== undefined
-        ? typeof dati.destinazioneStampa === 'string' && dati.destinazioneStampa.trim()
-          ? dati.destinazioneStampa.trim().slice(0, 50)
-          : null
-        : r.destinazione_stampa,
+    stampante_id: dati.stampanteId !== undefined ? await idStampante(db, dati.stampanteId) : r.stampante_id,
     attiva: dati.attiva !== undefined ? (dati.attiva ? 1 : 0) : r.attiva,
   };
-  await db.run('UPDATE categorie SET nome = ?, in_cucina = ?, destinazione_stampa = ?, attiva = ? WHERE id = ?', [
+  await db.run('UPDATE categorie SET nome = ?, in_cucina = ?, stampante_id = ?, attiva = ? WHERE id = ?', [
     nuova.nome,
     nuova.in_cucina,
-    nuova.destinazione_stampa,
+    nuova.stampante_id,
     nuova.attiva,
     id,
   ]);
