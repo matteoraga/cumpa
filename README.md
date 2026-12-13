@@ -1,0 +1,55 @@
+# Cumpà
+
+Software libero per i gruppi organizzati da volontari: pro loco, comitati delle feste, squadre, scuole, associazioni.
+
+| App | Cosa fa | Stato |
+| --- | --- | --- |
+| **Cumpà Cassa** | Cassa da tablet per feste e sagre: scontrini paralleli, cucina, report | In sviluppo |
+| Cumpà Negozio | Ordini di divise e materiale, divisi per gruppo e sottogruppo | Da iniziare |
+| Cumpà Sito | Sito dell'associazione collegato alle altre app | Da iniziare |
+
+## Struttura
+
+```
+packages/core    logica comune: database, utenti, menu, ordini, cucina, report
+packages/server  API (Hono): stesso codice su Node e su Cloudflare Workers
+apps/cassa       interfaccia della cassa e della cucina (React + Astryx)
+```
+
+Importi in centesimi interi, identificativi UUID (servono alla cassa senza internet), un solo evento attivo garantito dal database.
+
+## Provarla
+
+Serve Node 24 o successivo.
+
+```bash
+npm install
+npm run build
+CUMPA_DB=demo.db npm run seed --workspace @cumpa/server
+CUMPA_DB=demo.db npm start
+```
+
+Apri http://localhost:8787. Il database di prova ha tre utenti, con password pubbliche stampate dal comando `seed`: usali solo in locale.
+
+Su un database nuovo, al primo avvio il server stampa un codice monouso per creare l'amministratore.
+
+## Sviluppo
+
+```bash
+npm run dev        # server su :8787 e interfaccia su :5173
+npm test           # test di core e API
+npm run typecheck
+```
+
+## Sicurezza
+
+- I pagamenti digitali saranno accettati solo dopo la verifica presso il gateway (importo e stato): finché un adattatore non esiste, la cassa accetta solo contanti.
+- Password con PBKDF2-SHA256, sessioni con token salvato solo come hash, cookie `HttpOnly` e `SameSite=Strict`, protezione CSRF, limite ai tentativi di login.
+
+## Licenza
+
+[AGPL-3.0](LICENSE). Chi offre Cumpà come servizio online deve pubblicare le proprie modifiche.
+
+---
+
+**English**: Cumpà is free software for volunteer-run groups (festivals, sports clubs, schools, associations): a tablet point of sale with kitchen display, a group shop, and an association website. Licensed under AGPL-3.0.

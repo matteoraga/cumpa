@@ -1,0 +1,198 @@
+import type { Db } from './db.ts';
+import { conflitto, nonTrovato, richiesta } from './errori.ts';
+import type { Utente } from './utenti.ts';
+
+export interface Categoria {
+  id: string;
+  nome: string;
+  inCucina: boolean;
+  destinazioneStampa: string | null;
+  posizione: number;
+  attiva: boolean;
+}
+
+export interface Prodotto {
+  id: string;
+  categoriaId: string;
+  nome: string;
+  prezzoCent: number;
+  colore: Colore;
+  posizione: number;
+  attivo: boolean;
+  esaurito: boolean;
+}
+
+export interface Evento {
+  id: string;
+  nome: string;
+  data: string;
+  attivo: boolean;
+}
+
+export const COLORI = ['gray', 'red', 'orange', 'yellow', 'green', 'teal', 'cyan', 'blue', 'purple', 'pink'] as const;
+export type Colore = (typeof COLORI)[number];
+const eColore = (v: unknown): v is Colore => typeof v === 'string' && (COLORI as readonly string[]).includes(v);
+
+function testo(valore: unknown, campo: string, max = 100): string {
+  const t = typeof valore === 'string' ? valore.trim() : '';
+  if (!t || t.length > max) throw richiesta(`${campo}_non_valido`, `Il campo ${campo} è obbligatorio (max ${max} caratteri)`);
+  return t;
+}
+
+function prezzo(valore: unknown): number {
+  if (!Number.isInteger(valore) || (valore as number) < 0 || (valore as number) > 1_000_000) {
+    throw richiesta('prezzo_non_valido', 'Prezzo in centesimi, intero e non negativo');
+  }
+  return valore as number;
+}
+
+// ── Eventi ──────────────────────────────────────────────────────────────
+
+export async function eventoAttivo(db: Db): Promise<Evento | null> {
+  const r = await db.get<{ id: string; nome: string; data: string }>('SELECT id, nome, data FROM eventi WHERE attivo = 1');
+  return r ? { ...r, attivo: true } : null;
+}
+
+export async function elencoEventi(db: Db): Promise<Evento[]> {
+  const righe = await db.all<{ id: string; nome: string; data: string; attivo: number }>(
+    'SELECT id, nome, data, attivo FROM eventi ORDER BY data DESC',
+  );
+  return righe.map((r) => ({ ...r, attivo: r.attivo === 1 }));
+}
+
+export async function creaEvento(db: Db, dati: { nome: unknown; data: unknown }): Promise<Evento> {
+  const nome = testo(dati.nome, 'nome');
+  const data = typeof dati.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dati.data) ? dati.data : null;
+  if (!data) throw richiesta('data_non_valida', 'Data nel formato AAAA-MM-GG');
+  const id = crypto.randomUUID();
+  await db.run('INSERT INTO eventi (id, nome, data) VALUES (?, ?, ?)', [id, nome, data]);
+  return { id, nome, data, attivo: false };
+}
+
+/** Attiva un evento e disattiva l'eventuale altro, nella stessa transazione. */
+export async function attivaEvento(db: Db, id: string): Promise<void> {
+  const esiste = await db.get('SELECT id FROM eventi WHERE id = ?', [id]);
+  if (!esiste) throw nonTrovato('evento_non_trovato');
+  await db.batch([
+    { sql: 'UPDATE eventi SET attivo = 0 WHERE attivo = 1 AND id <> ?', params: [id] },
+    { sql: 'UPDATE eventi SET attivo = 1 WHERE id = ?', params: [id] },
+  ]);
+}
+
+// ── Categorie e prodotti ────────────────────────────────────────────────
+
+interface RigaCategoria {
+  id: string;
+  nome: string;
+  in_cucina: number;
+  destinazione_stampa: string | null;
+  posizione: number;
+  attiva: number;
+}
+interface RigaProdotto {
+  id: string;
+  categoria_id: string;
+  nome: string;
+  prezzo_cent: number;
+  colore: Colore;
+  posizione: number;
+  attivo: number;
+  esaurito: number;
+}
+
+const categoria = (r: RigaCategoria): Categoria => ({
+  id: r.id,
+  nome: r.nome,
+  inCucina: r.in_cucina === 1,
+  destinazioneStampa: r.destinazione_stampa,
+  posizione: r.posizione,
+  attiva: r.attiva === 1,
+});
+const prodotto = (r: RigaProdotto): Prodotto => ({
+  id: r.id,
+  categoriaId: r.categoria_id,
+  nome: r.nome,
+  prezzoCent: r.prezzo_cent,
+  colore: r.colore,
+  posizione: r.posizione,
+  attivo: r.attivo === 1,
+  esaurito: r.esaurito === 1,
+});
+
+export async function creaCategoria(
+  db: Db,
+  dati: { nome: unknown; inCucina?: unknown; destinazioneStampa?: unknown },
+): Promise<Categoria> {
+  const nome = testo(dati.nome, 'nome', 50);
+  if (await db.get('SELECT id FROM categorie WHERE nome = ?', [nome])) throw conflitto('categoria_esistente', 'Categoria già presente');
+  const destinazione = typeof dati.destinazioneStampa === 'string' && dati.destinazioneStampa.trim() ? dati.destinazioneStampa.trim().slice(0, 50) : null;
+  const posizione = (await db.get<{ p: number }>('SELECT COALESCE(MAX(posizione), 0) + 1 AS p FROM categorie'))?.p ?? 1;
+  const id = crypto.randomUUID();
+  await db.run(
+    'INSERT INTO categorie (id, nome, in_cucina, destinazione_stampa, posizione) VALUES (?, ?, ?, ?, ?)',
+    [id, nome, dati.inCucina ? 1 : 0, destinazione, posizione],
+  );
+  return { id, nome, inCucina: Boolean(dati.inCucina), destinazioneStampa: destinazione, posizione, attiva: true };
+}
+
+export async function creaProdotto(
+  db: Db,
+  dati: { categoriaId: unknown; nome: unknown; prezzoCent: unknown; colore?: unknown },
+): Promise<Prodotto> {
+  const categoriaId = testo(dati.categoriaId, 'categoria');
+  if (!(await db.get('SELECT id FROM categorie WHERE id = ?', [categoriaId]))) throw nonTrovato('categoria_non_trovata');
+  const nome = testo(dati.nome, 'nome');
+  const prezzoCent = prezzo(dati.prezzoCent);
+  const colore: Colore = eColore(dati.colore) ? dati.colore : 'gray';
+  const posizione =
+    (await db.get<{ p: number }>('SELECT COALESCE(MAX(posizione), 0) + 1 AS p FROM prodotti WHERE categoria_id = ?', [categoriaId]))?.p ?? 1;
+  const id = crypto.randomUUID();
+  await db.run(
+    'INSERT INTO prodotti (id, categoria_id, nome, prezzo_cent, colore, posizione) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, categoriaId, nome, prezzoCent, colore, posizione],
+  );
+  return { id, categoriaId, nome, prezzoCent, colore, posizione, attivo: true, esaurito: false };
+}
+
+/** Modifica parziale di un prodotto: solo i campi presenti cambiano. */
+export async function aggiornaProdotto(
+  db: Db,
+  id: string,
+  dati: { nome?: unknown; prezzoCent?: unknown; colore?: unknown; attivo?: unknown; esaurito?: unknown },
+): Promise<Prodotto> {
+  const r = await db.get<RigaProdotto>('SELECT * FROM prodotti WHERE id = ?', [id]);
+  if (!r) throw nonTrovato('prodotto_non_trovato');
+  const nuovo: RigaProdotto = {
+    ...r,
+    nome: dati.nome !== undefined ? testo(dati.nome, 'nome') : r.nome,
+    prezzo_cent: dati.prezzoCent !== undefined ? prezzo(dati.prezzoCent) : r.prezzo_cent,
+    colore: eColore(dati.colore) ? dati.colore : r.colore,
+    attivo: dati.attivo !== undefined ? (dati.attivo ? 1 : 0) : r.attivo,
+    esaurito: dati.esaurito !== undefined ? (dati.esaurito ? 1 : 0) : r.esaurito,
+  };
+  await db.run('UPDATE prodotti SET nome = ?, prezzo_cent = ?, colore = ?, attivo = ?, esaurito = ? WHERE id = ?', [
+    nuovo.nome,
+    nuovo.prezzo_cent,
+    nuovo.colore,
+    nuovo.attivo,
+    nuovo.esaurito,
+    id,
+  ]);
+  return prodotto(nuovo);
+}
+
+export interface MenuCassa {
+  categorie: (Categoria & { prodotti: Prodotto[] })[];
+}
+
+/** Il menu che una cassa vede: solo categorie e prodotti attivi, e solo quelli che può vendere. */
+export async function menuCassa(db: Db, utente: Utente | null): Promise<MenuCassa> {
+  const categorie = (await db.all<RigaCategoria>('SELECT * FROM categorie WHERE attiva = 1 ORDER BY posizione, nome')).map(categoria);
+  const prodotti = (await db.all<RigaProdotto>('SELECT * FROM prodotti WHERE attivo = 1 ORDER BY posizione, nome')).map(prodotto);
+  const consentite = utente?.ruolo === 'cassa' ? utente.categorieCassa : null;
+  return {
+    categorie: categorie
+      .filter((c) => !consentite || consentite.includes(c.id))
+      .map((c) => ({ ...c, prodotti: prodotti.filter((p) => p.categoriaId === c.id) })),
+  };
+}

@@ -1,0 +1,25 @@
+{
+  "name": "cumpa",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Cumpà: cassa per feste, negozio per gruppi e sito per associazioni",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace @cumpa/server & npm run dev --workspace @cumpa/cassa",
+    "build": "npm run build --workspace @cumpa/cassa",
+    "start": "npm run start --workspace @cumpa/server",
+    "test": "node --test \"packages/*/test/**/*.test.ts\"",
+    "typecheck": "tsc -p . && tsc -p apps/cassa"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
