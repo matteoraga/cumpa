@@ -11,12 +11,15 @@ import { api, type Stato } from './api.ts';
 import { Accesso } from './Accesso.tsx';
 import { Cassa } from './Cassa.tsx';
 import { Cucina } from './Cucina.tsx';
+import { Gestione } from './Gestione.tsx';
 
-type Vista = 'cassa' | 'cucina';
+type Vista = 'cassa' | 'cucina' | 'gestione';
+const PERCORSI: Record<Vista, string> = { cassa: '/', cucina: '/cucina', gestione: '/gestione' };
+const vistaDaPercorso = (): Vista => (location.pathname.startsWith('/cucina') ? 'cucina' : location.pathname.startsWith('/gestione') ? 'gestione' : 'cassa');
 
 export function App() {
   const [stato, setStato] = useState<Stato | null>(null);
-  const [vista, setVista] = useState<Vista>(() => (location.pathname.startsWith('/cucina') ? 'cucina' : 'cassa'));
+  const [vista, setVista] = useState<Vista>(vistaDaPercorso);
 
   const aggiorna = useCallback(() => api.stato().then(setStato), []);
   useEffect(() => {
@@ -32,7 +35,7 @@ export function App() {
 
   const cambiaVista = (v: string) => {
     setVista(v as Vista);
-    history.replaceState(null, '', v === 'cucina' ? '/cucina' : '/');
+    history.replaceState(null, '', PERCORSI[v as Vista]);
   };
 
   if (!stato) {
@@ -59,6 +62,7 @@ export function App() {
               <TabList value={vista} onChange={cambiaVista}>
                 <Tab value="cassa" label="Cassa" />
                 <Tab value="cucina" label="Cucina" />
+                <Tab value="gestione" label="Gestione" />
               </TabList>
             ) : undefined
           }
@@ -72,7 +76,7 @@ export function App() {
         />
       }
     >
-      {vista === 'cucina' ? <Cucina /> : <Cassa evento={stato.evento} />}
+      {vista === 'cucina' ? <Cucina /> : vista === 'gestione' ? <Gestione onCambioEvento={aggiorna} /> : <Cassa evento={stato.evento} />}
     </AppShell>
   );
 }

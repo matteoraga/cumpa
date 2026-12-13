@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import { nonAutorizzato, richiesta, conflitto, vietato } from './errori.ts';
+import { nonAutorizzato, nonTrovato, richiesta, conflitto, vietato } from './errori.ts';
 
 export type Ruolo = 'admin' | 'cassa' | 'cucina';
 export const RUOLI: readonly Ruolo[] = ['admin', 'cassa', 'cucina'];
@@ -95,6 +95,55 @@ export async function creaUtente(
     [id, username, await hashPassword(dati.password), dati.ruolo, categorie],
   );
   return { id, username, ruolo: dati.ruolo, categorieCassa: dati.categorieCassa?.length ? dati.categorieCassa : null };
+}
+
+export type UtenteGestione = Utente & { attivo: boolean };
+
+export async function elencoUtenti(db: Db): Promise<UtenteGestione[]> {
+  const righe = await db.all<RigaUtente>('SELECT * FROM utenti ORDER BY ruolo, username');
+  return righe.map((r) => ({ ...daRiga(r), attivo: r.attivo === 1 }));
+}
+
+/**
+ * Modifica ruolo, categorie, stato o password di un utente. Chi cambia la
+ * password o viene disattivato perde le sessioni aperte. Non si può lasciare
+ * il sistema senza un amministratore attivo.
+ */
+export async function aggiornaUtente(
+  db: Db,
+  chi: Utente,
+  id: string,
+  dati: { ruolo?: unknown; categorieCassa?: unknown; attivo?: unknown; password?: unknown },
+): Promise<UtenteGestione> {
+  const r = await db.get<RigaUtente>('SELECT * FROM utenti WHERE id = ?', [id]);
+  if (!r) throw nonTrovato('utente_non_trovato');
+  const ruolo = dati.ruolo !== undefined ? (dati.ruolo as Ruolo) : r.ruolo;
+  if (!RUOLI.includes(ruolo)) throw richiesta('ruolo_non_valido');
+  const attivo = dati.attivo !== undefined ? (dati.attivo ? 1 : 0) : r.attivo;
+  let categorie = r.categorie_cassa;
+  if (dati.categorieCassa !== undefined) {
+    if (dati.categorieCassa !== null && !Array.isArray(dati.categorieCassa)) throw richiesta('categorie_non_valide');
+    const elenco = (dati.categorieCassa ?? []).map(String);
+    categorie = elenco.length ? JSON.stringify(elenco) : null;
+  }
+
+  const perdeAdmin = r.ruolo === 'admin' && r.attivo === 1 && (ruolo !== 'admin' || attivo !== 1);
+  if (perdeAdmin) {
+    if (id === chi.id) throw vietato('Non puoi togliere a te stesso i permessi di amministratore');
+    const altri = await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM utenti WHERE ruolo = 'admin' AND attivo = 1 AND id <> ?", [id]);
+    if (!altri?.n) throw conflitto('ultimo_admin', 'Serve almeno un amministratore attivo');
+  }
+
+  const nuovaPassword = dati.password !== undefined ? await hashPassword(String(dati.password)) : null;
+  const istruzioni = [
+    {
+      sql: 'UPDATE utenti SET ruolo = ?, categorie_cassa = ?, attivo = ?, password_hash = COALESCE(?, password_hash) WHERE id = ?',
+      params: [ruolo, categorie, attivo, nuovaPassword, id],
+    },
+  ];
+  if (nuovaPassword || attivo === 0 || ruolo !== r.ruolo) istruzioni.push({ sql: 'DELETE FROM sessioni WHERE utente_id = ?', params: [id] });
+  await db.batch(istruzioni);
+  return { ...daRiga({ ...r, ruolo, categorie_cassa: categorie, attivo }), attivo: attivo === 1 };
 }
 
 export async function contaUtenti(db: Db): Promise<number> {

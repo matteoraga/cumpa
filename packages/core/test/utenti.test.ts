@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { apriDatabase, migra } from '../src/node/sqlite.ts';
-import { ErroreCumpa, creaUtente, hashPassword, login, logout, richiediRuolo, utenteDaToken, verificaPassword } from '../src/index.ts';
+import { ErroreCumpa, aggiornaUtente, creaUtente, hashPassword, login, logout, richiediRuolo, utenteDaToken, verificaPassword } from '../src/index.ts';
 
 test('hash della password: verifica giusta e sbagliata, sale diverso ogni volta', async () => {
   const a = await hashPassword('una-password-lunga');
@@ -54,4 +54,18 @@ test('ruoli: la cucina non usa la cassa, l\'admin può tutto', () => {
   assert.throws(() => richiediRuolo(cucina, 'cassa'), (e: unknown) => e instanceof ErroreCumpa && e.status === 403);
   assert.throws(() => richiediRuolo(null, 'cassa'), (e: unknown) => e instanceof ErroreCumpa && e.status === 401);
   assert.equal(richiediRuolo(admin, 'cassa'), admin);
+});
+
+test("non si resta senza un amministratore attivo", async () => {
+  const db = apriDatabase(':memory:');
+  await migra(db);
+  const a = await creaUtente(db, { username: 'admin1', password: 'password-lunga-1', ruolo: 'admin' });
+  const b = await creaUtente(db, { username: 'admin2', password: 'password-lunga-2', ruolo: 'admin' });
+  // b toglie i permessi ad a: consentito, resta b
+  await aggiornaUtente(db, b, a.id, { ruolo: 'cassa' });
+  // ora b è l'ultimo: nessuno può toglierglieli, nemmeno lui stesso
+  await assert.rejects(aggiornaUtente(db, b, b.id, { attivo: false }), (e: unknown) => e instanceof ErroreCumpa && e.status === 403);
+  const sessione = await login(db, 'admin1', 'password-lunga-1');
+  await aggiornaUtente(db, b, a.id, { password: 'nuova-password-1' });
+  assert.equal(await utenteDaToken(db, sessione.token), null);
 });

@@ -79,6 +79,12 @@ export async function attivaEvento(db: Db, id: string): Promise<void> {
   ]);
 }
 
+/** Chiude l'evento: la cassa non accetta ordini finché non se ne attiva un altro. */
+export async function disattivaEvento(db: Db, id: string): Promise<void> {
+  const r = await db.run('UPDATE eventi SET attivo = 0 WHERE id = ? AND attivo = 1', [id]);
+  if (r.changes === 0) throw nonTrovato('evento_non_attivo', 'Evento inesistente o già chiuso');
+}
+
 // ── Categorie e prodotti ────────────────────────────────────────────────
 
 interface RigaCategoria {
@@ -179,6 +185,47 @@ export async function aggiornaProdotto(
     id,
   ]);
   return prodotto(nuovo);
+}
+
+/** Modifica parziale di una categoria: solo i campi presenti cambiano. */
+export async function aggiornaCategoria(
+  db: Db,
+  id: string,
+  dati: { nome?: unknown; inCucina?: unknown; destinazioneStampa?: unknown; attiva?: unknown },
+): Promise<Categoria> {
+  const r = await db.get<RigaCategoria>('SELECT * FROM categorie WHERE id = ?', [id]);
+  if (!r) throw nonTrovato('categoria_non_trovata');
+  const nome = dati.nome !== undefined ? testo(dati.nome, 'nome', 50) : r.nome;
+  if (nome !== r.nome && (await db.get('SELECT id FROM categorie WHERE nome = ? AND id <> ?', [nome, id]))) {
+    throw conflitto('categoria_esistente', 'Categoria già presente');
+  }
+  const nuova: RigaCategoria = {
+    ...r,
+    nome,
+    in_cucina: dati.inCucina !== undefined ? (dati.inCucina ? 1 : 0) : r.in_cucina,
+    destinazione_stampa:
+      dati.destinazioneStampa !== undefined
+        ? typeof dati.destinazioneStampa === 'string' && dati.destinazioneStampa.trim()
+          ? dati.destinazioneStampa.trim().slice(0, 50)
+          : null
+        : r.destinazione_stampa,
+    attiva: dati.attiva !== undefined ? (dati.attiva ? 1 : 0) : r.attiva,
+  };
+  await db.run('UPDATE categorie SET nome = ?, in_cucina = ?, destinazione_stampa = ?, attiva = ? WHERE id = ?', [
+    nuova.nome,
+    nuova.in_cucina,
+    nuova.destinazione_stampa,
+    nuova.attiva,
+    id,
+  ]);
+  return categoria(nuova);
+}
+
+/** Tutto il menu, anche categorie e prodotti disattivati: serve alla gestione. */
+export async function menuCompleto(db: Db): Promise<MenuCassa> {
+  const categorie = (await db.all<RigaCategoria>('SELECT * FROM categorie ORDER BY posizione, nome')).map(categoria);
+  const prodotti = (await db.all<RigaProdotto>('SELECT * FROM prodotti ORDER BY posizione, nome')).map(prodotto);
+  return { categorie: categorie.map((c) => ({ ...c, prodotti: prodotti.filter((p) => p.categoriaId === c.id) })) };
 }
 
 export interface MenuCassa {

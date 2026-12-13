@@ -103,3 +103,42 @@ test('gli errori hanno codice e messaggio leggibile', async () => {
   assert.equal(r.status, 400);
   assert.deepEqual(await r.json(), { errore: 'ordine_vuoto', messaggio: "L'ordine è vuoto" });
 });
+
+test("gestione: l'admin modifica menu e utenti, gli altri no", async () => {
+  await preparaFesta();
+  const admin = await creaUtente(db, { username: 'capo', password: 'password-capo', ruolo: 'admin' });
+  const cookieAdmin = await accedi('capo', 'password-capo');
+  const cookieCassa = await accedi('cassa', 'password-cassa');
+
+  assert.equal((await chiama('/api/gestione/menu', { cookie: cookieCassa })).status, 403);
+  assert.equal((await chiama('/api/utenti', { cookie: cookieCassa })).status, 403);
+
+  const menu = await (await chiama('/api/gestione/menu', { cookie: cookieAdmin })).json();
+  const bevande = menu.categorie[0];
+  const r = await chiama(`/api/categorie/${bevande.id}`, { metodo: 'PATCH', corpo: { attiva: false }, cookie: cookieAdmin });
+  assert.equal((await r.json()).attiva, false);
+  // La categoria spenta sparisce dalla cassa ma resta nella gestione
+  assert.equal((await (await chiama('/api/menu', { cookie: cookieCassa })).json()).categorie.length, 0);
+  assert.equal((await (await chiama('/api/gestione/menu', { cookie: cookieAdmin })).json()).categorie.length, 1);
+
+  // Disattivare la cassa la butta fuori subito
+  const utenti = await (await chiama('/api/utenti', { cookie: cookieAdmin })).json();
+  const cassa = utenti.find((u: { username: string }) => u.username === 'cassa');
+  assert.equal((await chiama(`/api/utenti/${cassa.id}`, { metodo: 'PATCH', corpo: { attivo: false }, cookie: cookieAdmin })).status, 200);
+  assert.equal((await chiama('/api/menu', { cookie: cookieCassa })).status, 401);
+
+  // L'admin non può togliersi i permessi da solo
+  const r2 = await chiama(`/api/utenti/${admin.id}`, { metodo: 'PATCH', corpo: { ruolo: 'cassa' }, cookie: cookieAdmin });
+  assert.equal(r2.status, 403);
+});
+
+test('chiudere un evento ferma la cassa', async () => {
+  await preparaFesta();
+  await creaUtente(db, { username: 'capo', password: 'password-capo', ruolo: 'admin' });
+  const cookieAdmin = await accedi('capo', 'password-capo');
+  const [evento] = await (await chiama('/api/eventi', { cookie: cookieAdmin })).json();
+  assert.equal((await chiama(`/api/eventi/${evento.id}/disattiva`, { corpo: {}, cookie: cookieAdmin })).status, 204);
+  const cookieCassa = await accedi('cassa', 'password-cassa');
+  const r = await chiama('/api/ordini', { corpo: { metodo: 'contanti', righe: [{ prodottoId: birra, quantita: 1 }] }, cookie: cookieCassa });
+  assert.equal(r.status, 409);
+});

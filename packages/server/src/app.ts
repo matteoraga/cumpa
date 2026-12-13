@@ -13,7 +13,12 @@ import {
   type Utente,
   type Ruolo,
   ErroreCumpa,
+  aggiornaCategoria,
   aggiornaProdotto,
+  aggiornaUtente,
+  disattivaEvento,
+  elencoUtenti,
+  menuCompleto,
   annullaOrdine,
   attivaEvento,
   avanzaRigaCucina,
@@ -203,6 +208,12 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
     return c.body(null, 204);
   });
 
+  app.post('/api/eventi/:id/disattiva', async (c) => {
+    ruolo(c, 'admin');
+    await disattivaEvento(db, c.req.param('id'));
+    return c.body(null, 204);
+  });
+
   app.get('/api/eventi/:id/report', async (c) => {
     ruolo(c, 'admin');
     return c.json(await reportEvento(db, c.req.param('id')));
@@ -212,6 +223,17 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
     ruolo(c, 'admin');
     const dati = await leggiJson(c);
     return c.json(await creaCategoria(db, { nome: dati.nome, inCucina: dati.inCucina, destinazioneStampa: dati.destinazioneStampa }), 201);
+  });
+
+  app.get('/api/gestione/menu', async (c) => {
+    ruolo(c, 'admin');
+    return c.json(await menuCompleto(db));
+  });
+
+  app.patch('/api/categorie/:id', async (c) => {
+    ruolo(c, 'admin');
+    const dati = await leggiJson(c);
+    return c.json(await aggiornaCategoria(db, c.req.param('id'), dati));
   });
 
   app.post('/api/prodotti', async (c) => {
@@ -233,6 +255,17 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
       categorieCassa: Array.isArray(dati.categorieCassa) ? dati.categorieCassa.map(String) : null,
     });
     return c.json(utente, 201);
+  });
+
+  app.get('/api/utenti', async (c) => {
+    ruolo(c, 'admin');
+    return c.json(await elencoUtenti(db));
+  });
+
+  app.patch('/api/utenti/:id', async (c) => {
+    const chi = ruolo(c, 'admin');
+    const dati = await leggiJson(c);
+    return c.json(await aggiornaUtente(db, chi, c.req.param('id'), dati));
   });
 
   app.all('/api/*', (c) => c.json({ errore: 'non_trovato', messaggio: 'Indirizzo API inesistente' }, 404));

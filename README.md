@@ -4,7 +4,7 @@ Software libero per i gruppi organizzati da volontari: pro loco, comitati delle 
 
 | App | Cosa fa | Stato |
 | --- | --- | --- |
-| **Cumpà Cassa** | Cassa da tablet per feste e sagre: scontrini paralleli, cucina, report | In sviluppo |
+| **Cumpà Cassa** | Cassa da tablet per feste e sagre: scontrini paralleli, cucina, gestione di eventi, menu, utenti e incassi | In sviluppo |
 | Cumpà Negozio | Ordini di divise e materiale, divisi per gruppo e sottogruppo | Da iniziare |
 | Cumpà Sito | Sito dell'associazione collegato alle altre app | Da iniziare |
 
@@ -30,6 +30,8 @@ CUMPA_DB=demo.db npm start
 ```
 
 Apri http://localhost:8787. Il database di prova ha tre utenti, con password pubbliche stampate dal comando `seed`: usali solo in locale.
+
+Con l'utente amministratore trovi la scheda **Gestione**: eventi, menu, utenti e incassi.
 
 Su un database nuovo, al primo avvio il server stampa un codice monouso per creare l'amministratore.
 

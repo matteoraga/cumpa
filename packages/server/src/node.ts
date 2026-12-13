@@ -32,10 +32,16 @@ const app = creaApp({ db, codiceSetup });
 
 if (existsSync(cartellaStatica)) {
   const radice = relative(process.cwd(), cartellaStatica) || '.';
+  // I file in assets/ hanno l'impronta nel nome: si tengono in cache per sempre.
+  // La pagina invece va riletta ogni volta, così un aggiornamento arriva subito ai tablet.
+  app.use('/*', async (c, next) => {
+    await next();
+    if (c.req.path.startsWith('/api/')) return;
+    c.header('Cache-Control', c.req.path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+  });
   app.use('/*', serveStatic({ root: radice }));
-  // Le pagine dell'app (/cucina, /admin…) restituiscono index.html: il routing è nel browser
-  const indice = readFileSync(`${cartellaStatica}/index.html`, 'utf8');
-  app.get('*', (c) => c.html(indice));
+  // Le pagine dell'app (/cucina, /gestione…) restituiscono index.html: il routing è nel browser
+  app.get('*', (c) => c.html(readFileSync(`${cartellaStatica}/index.html`, 'utf8')));
 } else {
   console.log(`Interfaccia non compilata (${cartellaStatica}): solo API. In sviluppo usa "npm run dev".`);
 }

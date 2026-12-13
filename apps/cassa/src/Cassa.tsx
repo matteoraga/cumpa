@@ -14,7 +14,7 @@ import { TabList, Tab } from '@astryxdesign/core/TabList';
 import { Dialog } from '@astryxdesign/core/Dialog';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Divider } from '@astryxdesign/core/Divider';
-import { api, euro, type Categoria, type Evento, type Ordine, type Prodotto } from './api.ts';
+import { api, centesimi, euro, type Categoria, type Evento, type Ordine, type Prodotto } from './api.ts';
 
 const SCONTRINI = ['1', '2', '3'] as const;
 type IdScontrino = (typeof SCONTRINI)[number];
@@ -32,13 +32,6 @@ function caricaScontrini(): Scontrini {
   } catch {
     return vuoti();
   }
-}
-
-/** "4,50" o "4.50" o "5" → centesimi; null se non è un importo */
-function centesimiDa(testo: string): number | null {
-  const t = testo.trim().replace(',', '.');
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
-  return Math.round(Number(t) * 100);
 }
 
 export function Cassa({ evento }: { evento: Evento | null }) {
@@ -108,7 +101,7 @@ export function Cassa({ evento }: { evento: Evento | null }) {
         righe.map(([prodottoId, quantita]) => ({ prodottoId, quantita })),
         'contanti',
       );
-      const resto = centesimiDa(ricevuti);
+      const resto = centesimi(ricevuti);
       setEsito(
         `Ordine n. ${ordine.numero}: ${euro(ordine.totaleCent)}` + (resto !== null && resto >= ordine.totaleCent ? `, resto ${euro(resto - ordine.totaleCent)}` : ''),
       );
@@ -135,7 +128,7 @@ export function Cassa({ evento }: { evento: Evento | null }) {
     await ricarica();
   };
 
-  const ricevutiCent = centesimiDa(ricevuti);
+  const ricevutiCent = centesimi(ricevuti);
   const resto = ricevutiCent !== null ? ricevutiCent - totale : null;
 
   if (!evento) {
