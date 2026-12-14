@@ -267,7 +267,7 @@ async function datiComanda(
   formato: (iso: string, o: Intl.DateTimeFormatOptions) => string,
 ): Promise<DatiComanda | null> {
   const o = await db.get<{ numero: number; totale_cent: number; metodo: string; creato_at: string; evento: string; data: string }>(
-    `SELECT o.numero, o.totale_cent, o.metodo, o.creato_at, e.nome AS evento, e.data
+    `SELECT o.numero, o.totale_cent, o.metodo, COALESCE(o.pagato_at, o.creato_at) AS creato_at, e.nome AS evento, e.data
      FROM ordini o JOIN eventi e ON e.id = o.evento_id WHERE o.id = ?`,
     [ordineId],
   );

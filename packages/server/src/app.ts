@@ -35,6 +35,9 @@ import {
   creaCategoria,
   creaEvento,
   creaOrdine,
+  incassaOrdine,
+  ordiniDaPagare,
+  prenotaOrdine,
   creaProdotto,
   creaUtente,
   elencoEventi,
@@ -157,6 +160,24 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
     const utente = ruolo(c, 'cassa');
     const dati = await leggiJson(c);
     return c.json(await creaOrdine(db, utente, { righe: dati.righe, metodo: dati.metodo, note: dati.note }), 201);
+  });
+
+  // Ordine da pagare dopo (cameriere, e presto il telefono del cliente)
+  app.post('/api/ordini/prenota', async (c) => {
+    const utente = ruolo(c, 'cassa');
+    const dati = await leggiJson(c);
+    return c.json(await prenotaOrdine(db, utente, { righe: dati.righe, canale: dati.canale, tavolo: dati.tavolo, nome: dati.nome, note: dati.note }), 201);
+  });
+
+  app.get('/api/ordini/da-pagare', async (c) => {
+    ruolo(c, 'cassa');
+    return c.json(await ordiniDaPagare(db, c.req.query('codice') || undefined));
+  });
+
+  app.post('/api/ordini/:id/incassa', async (c) => {
+    const utente = ruolo(c, 'cassa');
+    const dati = await leggiJson(c);
+    return c.json(await incassaOrdine(db, utente, c.req.param('id'), dati.metodo));
   });
 
   app.get('/api/ordini', async (c) => {

@@ -60,7 +60,20 @@ export async function migra(db: Db, cartella = CARTELLA_MIGRAZIONI): Promise<str
     const testo = readFileSync(join(cartella, nome), 'utf8');
     const istruzioni = dividiSql(testo).map((sql) => ({ sql }));
     istruzioni.push({ sql: "INSERT INTO _migrazioni (nome, applicata_at) VALUES ('" + nome.replace(/'/g, "''") + "', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))" });
-    await db.batch(istruzioni);
+    // Ricostruire una tabella (la procedura raccomandata da SQLite per cambiare
+    // vincoli) richiede le chiavi esterne spente: altrimenti il DROP TABLE
+    // cancellerebbe a cascata le righe collegate. Alla fine si ricontrollano.
+    const ricostruzione = testo.startsWith('-- cumpa:ricostruzione');
+    if (ricostruzione) await db.run('PRAGMA foreign_keys = OFF');
+    try {
+      await db.batch(ricostruzione ? [...istruzioni, { sql: 'PRAGMA foreign_key_check' }] : istruzioni);
+      if (ricostruzione) {
+        const violazioni = await db.all('PRAGMA foreign_key_check');
+        if (violazioni.length) throw new Error(`Migrazione ${nome}: chiavi esterne non valide ${JSON.stringify(violazioni)}`);
+      }
+    } finally {
+      if (ricostruzione) await db.run('PRAGMA foreign_keys = ON');
+    }
     applicate.push(nome);
   }
   return applicate;

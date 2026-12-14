@@ -68,6 +68,17 @@ export type Ordine = {
   creatoAt: string;
   stampa: 'nessuna' | 'attesa' | 'fatta' | 'errore';
   righe: { nome: string; quantita: number; prezzoCent: number; statoCucina: string | null }[];};
+export type OrdineDaPagare = {
+  id: string;
+  codice: string;
+  canale: 'cassa' | 'tavolo' | 'cliente';
+  tavolo: string | null;
+  nome: string | null;
+  totaleCent: number;
+  creatoAt: string;
+  scadeAt: string;
+  righe: { nome: string; quantita: number; prezzoCent: number }[];
+};
 export type PezzoCucina = {
   id: string;
   ordineId: string;
@@ -108,6 +119,8 @@ export const api = {
   menu: () => chiama<{ categorie: Categoria[] }>('/menu'),
   creaOrdine: (righe: { prodottoId: string; quantita: number }[], metodo: string) =>
     chiama<{ id: string; numero: number; totaleCent: number }>('/ordini', 'POST', { righe, metodo }),
+  daPagare: (codice?: string) => chiama<OrdineDaPagare[]>(`/ordini/da-pagare${codice ? `?codice=${encodeURIComponent(codice)}` : ''}`),
+  incassa: (id: string, metodo: string) => chiama<{ id: string; numero: number; totaleCent: number }>(`/ordini/${id}/incassa`, 'POST', { metodo }),
   ultimiOrdini: () => chiama<Ordine[]>('/ordini?limite=15'),
   annulla: (id: string) => chiama<void>(`/ordini/${id}/annulla`, 'POST'),
   consegna: (id: string) => chiama<void>(`/ordini/${id}/consegna`, 'POST'),

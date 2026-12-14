@@ -7,6 +7,12 @@ import type { Utente } from './utenti.ts';
 export type Metodo = 'contanti' | 'satispay' | 'carta' | 'paypal';
 export type StatoOrdine = 'attivo' | 'consegnato' | 'annullato';
 export type StatoCucina = 'arrivo' | 'preparazione' | 'pronto';
+export type Canale = 'cassa' | 'tavolo' | 'cliente';
+export const CANALI: readonly Canale[] = ['cassa', 'tavolo', 'cliente'];
+
+/** Minuti entro cui un ordine fatto dal telefono va pagato, poi scade. */
+export const MINUTI_PER_PAGARE = 15;
+const ORA = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /**
  * Metodi accettati oggi. I pagamenti digitali entrano solo quando il loro
@@ -57,20 +63,20 @@ export function normalizzaRighe(righe: unknown): RigaRichiesta[] {
   return unite;
 }
 
-export async function creaOrdine(
-  db: Db,
-  utente: Utente,
-  dati: { righe: unknown; metodo: unknown; note?: unknown },
-): Promise<OrdineCreato> {
-  const metodo = dati.metodo as Metodo;
-  if (!METODI_ATTIVI.includes(metodo)) throw richiesta('metodo_non_disponibile', 'Metodo di pagamento non disponibile');
-  const righe = normalizzaRighe(dati.righe);
-  const note = typeof dati.note === 'string' && dati.note.trim() ? dati.note.trim().slice(0, 255) : null;
+interface OrdinePreparato {
+  eventoId: string;
+  totaleCent: number;
+  righe: { prodotto: ProdottoPerOrdine; quantita: number }[];
+  stampanti: Map<string, string | null>;
+}
 
+/** Controlla evento, prodotti e permessi e calcola il totale dal listino del server. */
+async function preparaOrdine(db: Db, utente: Utente | null, righeRichieste: unknown): Promise<OrdinePreparato> {
+  const richieste = normalizzaRighe(righeRichieste);
   const evento = await eventoAttivo(db);
   if (!evento) throw conflitto('nessun_evento_attivo', 'Nessun evento attivo: attivalo dal pannello');
 
-  const ids = righe.map((r) => r.prodottoId);
+  const ids = richieste.map((r) => r.prodottoId);
   const prodotti = new Map(
     (
       await db.all<ProdottoPerOrdine>(
@@ -85,51 +91,244 @@ export async function creaOrdine(
   );
 
   let totaleCent = 0;
-  for (const r of righe) {
+  const righe: OrdinePreparato['righe'] = [];
+  for (const r of richieste) {
     const p = prodotti.get(r.prodottoId);
     if (!p) throw richiesta('prodotto_non_trovato', 'Prodotto non trovato');
     if (p.attivo !== 1 || p.categoria_attiva !== 1) throw conflitto('prodotto_non_disponibile', `${p.nome} non è più disponibile`);
     if (p.esaurito === 1) throw conflitto('prodotto_esaurito', `${p.nome} è esaurito`);
-    if (utente.ruolo === 'cassa' && utente.categorieCassa && !utente.categorieCassa.includes(p.categoria_id)) {
+    if (utente?.ruolo === 'cassa' && utente.categorieCassa && !utente.categorieCassa.includes(p.categoria_id)) {
       throw vietato(`Questa cassa non può vendere ${p.nome}`);
     }
     totaleCent += p.prezzo_cent * r.quantita;
+    righe.push({ prodotto: p, quantita: r.quantita });
   }
+  const stampanti = await stampantiPerCategoria(db, [...new Set(righe.map((r) => r.prodotto.categoria_id))]);
+  return { eventoId: evento.id, totaleCent, righe, stampanti };
+}
 
-  const stampanti = await stampantiPerCategoria(db, [...new Set([...prodotti.values()].map((p) => p.categoria_id))]);
-  const ordineId = crypto.randomUUID();
-  // Il numero si calcola nella stessa istruzione dell'inserimento: SQLite scrive
-  // una transazione alla volta, quindi due casse non ottengono mai lo stesso numero.
-  const istruzioni: Statement[] = [
-    {
-      sql: `INSERT INTO ordini (id, evento_id, numero, totale_cent, metodo, cassa_utente_id, note)
-            SELECT ?, ?, COALESCE(MAX(numero), 0) + 1, ?, ?, ?, ? FROM ordini WHERE evento_id = ?
-            RETURNING numero`,
-      params: [ordineId, evento.id, totaleCent, metodo, utente.id, note, evento.id],
-    },
-  ];
-  const inserisciRiga = `INSERT INTO ordine_righe
-    (id, ordine_id, prodotto_id, nome, categoria, in_cucina, stampante_id, prezzo_cent, quantita, stato_cucina)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-  for (const r of righe) {
-    const p = prodotti.get(r.prodottoId)!;
-    const base = [p.id, p.nome, p.categoria_nome, p.in_cucina, stampanti.get(p.categoria_id) ?? null, p.prezzo_cent];
+const INSERISCI_RIGA = `INSERT INTO ordine_righe
+  (id, ordine_id, prodotto_id, nome, categoria, in_cucina, stampante_id, prezzo_cent, quantita, stato_cucina)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+/** Le righe copiano nome e prezzo; in cucina si lavora un pezzo alla volta, quindi una riga per pezzo. */
+function istruzioniRighe(ordineId: string, o: OrdinePreparato): Statement[] {
+  const istruzioni: Statement[] = [];
+  for (const { prodotto: p, quantita } of o.righe) {
+    const base = [p.id, p.nome, p.categoria_nome, p.in_cucina, o.stampanti.get(p.categoria_id) ?? null, p.prezzo_cent];
     if (p.in_cucina === 1) {
-      // In cucina si lavora un pezzo alla volta: una riga per pezzo
-      for (let i = 0; i < r.quantita; i++) {
-        istruzioni.push({ sql: inserisciRiga, params: [crypto.randomUUID(), ordineId, ...base, 1, 'arrivo'] });
-      }
+      for (let i = 0; i < quantita; i++) istruzioni.push({ sql: INSERISCI_RIGA, params: [crypto.randomUUID(), ordineId, ...base, 1, 'arrivo'] });
     } else {
-      istruzioni.push({ sql: inserisciRiga, params: [crypto.randomUUID(), ordineId, ...base, r.quantita, null] });
+      istruzioni.push({ sql: INSERISCI_RIGA, params: [crypto.randomUUID(), ordineId, ...base, quantita, null] });
     }
   }
+  return istruzioni;
+}
 
-  // Pagato alla cassa: la comanda va in coda insieme all'ordine, nella stessa transazione
-  istruzioni.push(...accodaComande(ordineId, [...stampanti.values()].filter((x): x is string => x !== null)));
+/**
+ * Il numero di ritiro si calcola nella stessa istruzione che lo scrive:
+ * SQLite scrive una transazione alla volta, quindi due casse non ottengono
+ * mai lo stesso numero.
+ */
+const PROSSIMO_NUMERO = 'SELECT COALESCE(MAX(numero), 0) + 1 FROM ordini WHERE evento_id = ?';
 
+/** Ordine fatto e pagato alla cassa: va subito in cucina e in stampa. */
+export async function creaOrdine(
+  db: Db,
+  utente: Utente,
+  dati: { righe: unknown; metodo: unknown; note?: unknown },
+): Promise<OrdineCreato> {
+  const metodo = dati.metodo as Metodo;
+  if (!METODI_ATTIVI.includes(metodo)) throw richiesta('metodo_non_disponibile', 'Metodo di pagamento non disponibile');
+  const note = testoFacoltativo(dati.note, 255);
+  const o = await preparaOrdine(db, utente, dati.righe);
+
+  const ordineId = crypto.randomUUID();
+  const istruzioni: Statement[] = [
+    {
+      sql: `INSERT INTO ordini (id, evento_id, numero, totale_cent, metodo, pagamento, canale, cassa_utente_id, incassato_da, note, pagato_at)
+            VALUES (?, ?, (${PROSSIMO_NUMERO}), ?, ?, 'pagato', 'cassa', ?, ?, ?, ${ORA})
+            RETURNING numero`,
+      params: [ordineId, o.eventoId, o.eventoId, o.totaleCent, metodo, utente.id, utente.id, note],
+    },
+    ...istruzioniRighe(ordineId, o),
+    // Pagato: la comanda va in coda insieme all'ordine, nella stessa transazione
+    ...accodaComande(ordineId, [...o.stampanti.values()].filter((x): x is string => x !== null)),
+  ];
   const risultati = await db.batch(istruzioni);
-  const numero = Number(risultati[0]?.[0]?.numero);
-  return { id: ordineId, numero, totaleCent };
+  return { id: ordineId, numero: Number(risultati[0]?.[0]?.numero), totaleCent: o.totaleCent };
+}
+
+// ── Ordini da pagare ────────────────────────────────────────────────────
+
+// Senza lettere e cifre che si confondono a voce o a colpo d'occhio (0/O, 1/I/L, 2/Z, 5/S, 8/B)
+const ALFABETO_CODICE = 'ACDEFGHJKMNPQRTUVWXY34679';
+
+function nuovoCodice(): string {
+  const byte = crypto.getRandomValues(new Uint8Array(5));
+  return [...byte].map((b) => ALFABETO_CODICE[b % ALFABETO_CODICE.length]).join('');
+}
+
+function testoFacoltativo(valore: unknown, max: number): string | null {
+  return typeof valore === 'string' && valore.trim() ? valore.trim().slice(0, max) : null;
+}
+
+export interface OrdinePrenotato {
+  id: string;
+  codice: string;
+  totaleCent: number;
+  scadeAt: string;
+}
+
+/**
+ * Ordine da pagare: dal telefono del cliente o da un cameriere. Non ha numero,
+ * non va in cucina e non stampa finché la cassa non lo incassa; se nessuno lo
+ * paga entro MINUTI_PER_PAGARE scade da solo.
+ */
+export async function prenotaOrdine(
+  db: Db,
+  utente: Utente | null,
+  dati: { righe: unknown; canale: unknown; tavolo?: unknown; nome?: unknown; note?: unknown },
+): Promise<OrdinePrenotato> {
+  const canale = dati.canale as Canale;
+  if (canale !== 'tavolo' && canale !== 'cliente') throw richiesta('canale_non_valido');
+  const o = await preparaOrdine(db, utente, dati.righe);
+  const ordineId = crypto.randomUUID();
+  const scadeAt = new Date(Date.now() + MINUTI_PER_PAGARE * 60_000).toISOString();
+
+  for (let tentativo = 0; ; tentativo++) {
+    const codice = nuovoCodice();
+    try {
+      await db.batch([
+        {
+          sql: `INSERT INTO ordini (id, evento_id, totale_cent, pagamento, canale, tavolo, nome_cliente, codice, cassa_utente_id, note, scade_at)
+                VALUES (?, ?, ?, 'da_pagare', ?, ?, ?, ?, ?, ?, ?)`,
+          params: [
+            ordineId,
+            o.eventoId,
+            o.totaleCent,
+            canale,
+            testoFacoltativo(dati.tavolo, 20),
+            testoFacoltativo(dati.nome, 40),
+            codice,
+            utente?.id ?? null,
+            testoFacoltativo(dati.note, 255),
+            scadeAt,
+          ],
+        },
+        ...istruzioniRighe(ordineId, o),
+      ]);
+      return { id: ordineId, codice, totaleCent: o.totaleCent, scadeAt };
+    } catch (e) {
+      // Codice già usato (raro): se ne estrae un altro
+      if (tentativo < 5 && /UNIQUE.*codice/i.test(String((e as Error).message))) continue;
+      throw e;
+    }
+  }
+}
+
+/** Annulla gli ordini da pagare scaduti. Si chiama prima di leggerli o incassarli. */
+export async function scadiOrdini(db: Db): Promise<number> {
+  const r = await db.run(
+    `UPDATE ordini SET stato = 'annullato', annullato_at = ${ORA}, annullato_motivo = 'scaduto'
+     WHERE pagamento = 'da_pagare' AND stato = 'attivo' AND scade_at <= ${ORA}`,
+  );
+  return r.changes;
+}
+
+/**
+ * Incassa un ordine da pagare: gli dà il numero di ritiro e lo manda in
+ * cucina e in stampa, tutto nella stessa transazione. Se due casse lo
+ * incassano insieme, solo la prima ci riesce.
+ */
+export async function incassaOrdine(db: Db, utente: Utente, ordineId: string, metodoRichiesto: unknown): Promise<OrdineCreato> {
+  const metodo = metodoRichiesto as Metodo;
+  if (!METODI_ATTIVI.includes(metodo)) throw richiesta('metodo_non_disponibile', 'Metodo di pagamento non disponibile');
+  await scadiOrdini(db);
+  const ordine = await db.get<{ evento_id: string; pagamento: string; stato: StatoOrdine; annullato_motivo: string | null }>(
+    'SELECT evento_id, pagamento, stato, annullato_motivo FROM ordini WHERE id = ?',
+    [ordineId],
+  );
+  if (!ordine) throw nonTrovato('ordine_non_trovato');
+  if (ordine.pagamento === 'pagato') throw conflitto('gia_pagato', 'Ordine già pagato');
+  if (ordine.stato === 'annullato') {
+    throw conflitto(ordine.annullato_motivo === 'scaduto' ? 'ordine_scaduto' : 'ordine_annullato', ordine.annullato_motivo === 'scaduto' ? 'Ordine scaduto: va rifatto' : 'Ordine annullato');
+  }
+  const evento = await eventoAttivo(db);
+  if (!evento || evento.id !== ordine.evento_id) throw conflitto('evento_chiuso', "L'evento di questo ordine non è più attivo");
+  if (utente.ruolo === 'cassa' && utente.categorieCassa) {
+    const vietata = await db.get<{ nome: string }>(
+      `SELECT r.nome FROM ordine_righe r JOIN prodotti p ON p.id = r.prodotto_id
+       WHERE r.ordine_id = ? AND p.categoria_id NOT IN (${utente.categorieCassa.map(() => '?').join(', ')}) LIMIT 1`,
+      [ordineId, ...utente.categorieCassa],
+    );
+    if (vietata) throw vietato(`Questa cassa non può vendere ${vietata.nome}`);
+  }
+
+  const risultati = await db.batch([
+    {
+      sql: `UPDATE ordini SET pagamento = 'pagato', metodo = ?, numero = (${PROSSIMO_NUMERO}),
+              incassato_da = ?, pagato_at = ${ORA}
+            WHERE id = ? AND pagamento = 'da_pagare' AND stato = 'attivo'
+            RETURNING numero, totale_cent`,
+      params: [metodo, ordine.evento_id, utente.id, ordineId],
+    },
+    // Comande solo se l'incasso qui sopra è riuscito, e una volta sola
+    {
+      sql: `INSERT INTO stampe (id, ordine_id, stampante_id)
+            SELECT lower(hex(randomblob(16))), ?, stampante_id FROM (
+              SELECT DISTINCT stampante_id FROM ordine_righe WHERE ordine_id = ? AND stampante_id IS NOT NULL)
+            WHERE EXISTS (SELECT 1 FROM ordini WHERE id = ? AND pagamento = 'pagato')
+              AND NOT EXISTS (SELECT 1 FROM stampe WHERE ordine_id = ?)`,
+      params: [ordineId, ordineId, ordineId, ordineId],
+    },
+  ]);
+  const pagato = risultati[0]?.[0];
+  if (!pagato) throw conflitto('ordine_cambiato', "L'ordine è cambiato nel frattempo: ricarica");
+  return { id: ordineId, numero: Number(pagato.numero), totaleCent: Number(pagato.totale_cent) };
+}
+
+export interface OrdineDaPagare {
+  id: string;
+  codice: string;
+  canale: Canale;
+  tavolo: string | null;
+  nome: string | null;
+  totaleCent: number;
+  creatoAt: string;
+  scadeAt: string;
+  righe: { nome: string; quantita: number; prezzoCent: number }[];
+}
+
+/** Ordini in attesa di pagamento dell'evento attivo; con un codice, solo quello. */
+export async function ordiniDaPagare(db: Db, codice?: string): Promise<OrdineDaPagare[]> {
+  await scadiOrdini(db);
+  const evento = await eventoAttivo(db);
+  if (!evento) return [];
+  const filtro = codice ? 'AND codice = ?' : '';
+  const ordini = await db.all<{ id: string; codice: string; canale: Canale; tavolo: string | null; nome_cliente: string | null; totale_cent: number; creato_at: string; scade_at: string }>(
+    `SELECT id, codice, canale, tavolo, nome_cliente, totale_cent, creato_at, scade_at FROM ordini
+     WHERE evento_id = ? AND pagamento = 'da_pagare' AND stato = 'attivo' ${filtro}
+     ORDER BY creato_at LIMIT 50`,
+    codice ? [evento.id, codice.trim().toUpperCase()] : [evento.id],
+  );
+  if (ordini.length === 0) return [];
+  const righe = await db.all<{ ordine_id: string; nome: string; quantita: number; prezzo_cent: number }>(
+    `SELECT ordine_id, nome, SUM(quantita) AS quantita, prezzo_cent FROM ordine_righe
+     WHERE ordine_id IN (${ordini.map(() => '?').join(', ')}) GROUP BY ordine_id, nome, prezzo_cent ORDER BY MIN(categoria), nome`,
+    ordini.map((o) => o.id),
+  );
+  return ordini.map((o) => ({
+    id: o.id,
+    codice: o.codice,
+    canale: o.canale,
+    tavolo: o.tavolo,
+    nome: o.nome_cliente,
+    totaleCent: o.totale_cent,
+    creatoAt: o.creato_at,
+    scadeAt: o.scade_at,
+    righe: righe.filter((r) => r.ordine_id === o.id).map((r) => ({ nome: r.nome, quantita: r.quantita, prezzoCent: r.prezzo_cent })),
+  }));
 }
 
 export interface OrdineDettaglio {
@@ -147,7 +346,7 @@ export async function ultimiOrdini(db: Db, limite = 20): Promise<OrdineDettaglio
   const evento = await eventoAttivo(db);
   if (!evento) return [];
   const ordini = await db.all<{ id: string; numero: number; totale_cent: number; metodo: Metodo; stato: StatoOrdine; creato_at: string }>(
-    'SELECT id, numero, totale_cent, metodo, stato, creato_at FROM ordini WHERE evento_id = ? ORDER BY numero DESC LIMIT ?',
+    "SELECT id, numero, totale_cent, metodo, stato, creato_at FROM ordini WHERE evento_id = ? AND pagamento = 'pagato' ORDER BY numero DESC LIMIT ?",
     [evento.id, Math.min(Math.max(limite, 1), 100)],
   );
   if (ordini.length === 0) return [];
@@ -193,7 +392,7 @@ export async function annullaOrdine(db: Db, ordineId: string): Promise<void> {
 
 export async function consegnaOrdine(db: Db, ordineId: string): Promise<void> {
   const r = await db.run(
-    "UPDATE ordini SET stato = 'consegnato', consegnato_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND stato = 'attivo'",
+    "UPDATE ordini SET stato = 'consegnato', consegnato_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND stato = 'attivo' AND pagamento = 'pagato'",
     [ordineId],
   );
   if (r.changes !== 1) throw conflitto('ordine_non_consegnabile', 'Ordine non trovato, già consegnato o annullato');
@@ -218,7 +417,7 @@ export async function codaCucina(db: Db): Promise<RigaCucina[]> {
   const righe = await db.all<{ id: string; ordine_id: string; numero: number; nome: string; categoria: string; stato_cucina: StatoCucina; creato_at: string }>(
     `SELECT r.id, r.ordine_id, o.numero, r.nome, r.categoria, r.stato_cucina, o.creato_at
      FROM ordine_righe r JOIN ordini o ON o.id = r.ordine_id
-     WHERE o.evento_id = ? AND o.stato = 'attivo' AND r.stato_cucina IN ('arrivo', 'preparazione')
+     WHERE o.evento_id = ? AND o.stato = 'attivo' AND o.pagamento = 'pagato' AND r.stato_cucina IN ('arrivo', 'preparazione')
      ORDER BY o.numero, r.nome`,
     [evento.id],
   );
@@ -237,12 +436,12 @@ const PROSSIMO: Record<StatoCucina, StatoCucina | null> = { arrivo: 'preparazion
 
 /** Porta un pezzo allo stato successivo (arrivo → preparazione → pronto). */
 export async function avanzaRigaCucina(db: Db, rigaId: string): Promise<StatoCucina> {
-  const riga = await db.get<{ stato_cucina: StatoCucina | null; stato_ordine: StatoOrdine }>(
-    'SELECT r.stato_cucina, o.stato AS stato_ordine FROM ordine_righe r JOIN ordini o ON o.id = r.ordine_id WHERE r.id = ?',
+  const riga = await db.get<{ stato_cucina: StatoCucina | null; stato_ordine: StatoOrdine; pagamento: string }>(
+    'SELECT r.stato_cucina, o.stato AS stato_ordine, o.pagamento FROM ordine_righe r JOIN ordini o ON o.id = r.ordine_id WHERE r.id = ?',
     [rigaId],
   );
   if (!riga || !riga.stato_cucina) throw nonTrovato('riga_non_trovata');
-  if (riga.stato_ordine !== 'attivo') throw conflitto('ordine_non_attivo', 'Ordine annullato o già consegnato');
+  if (riga.stato_ordine !== 'attivo' || riga.pagamento !== 'pagato') throw conflitto('ordine_non_attivo', 'Ordine annullato, già consegnato o non ancora pagato');
   const prossimo = PROSSIMO[riga.stato_cucina];
   if (!prossimo) throw conflitto('gia_pronto', 'Pezzo già pronto');
   const colonna = prossimo === 'preparazione' ? 'preparazione_at' : 'pronto_at';
@@ -267,13 +466,13 @@ export interface ReportEvento {
 export async function reportEvento(db: Db, eventoId: string): Promise<ReportEvento> {
   const perMetodo = await db.all<{ metodo: Metodo; ordini: number; totale_cent: number }>(
     `SELECT metodo, COUNT(*) AS ordini, SUM(totale_cent) AS totale_cent FROM ordini
-     WHERE evento_id = ? AND stato <> 'annullato' GROUP BY metodo ORDER BY totale_cent DESC`,
+     WHERE evento_id = ? AND stato <> 'annullato' AND pagamento = 'pagato' GROUP BY metodo ORDER BY totale_cent DESC`,
     [eventoId],
   );
   const perProdotto = await db.all<{ nome: string; pezzi: number; totale_cent: number }>(
     `SELECT r.nome, SUM(r.quantita) AS pezzi, SUM(r.quantita * r.prezzo_cent) AS totale_cent
      FROM ordine_righe r JOIN ordini o ON o.id = r.ordine_id
-     WHERE o.evento_id = ? AND o.stato <> 'annullato' GROUP BY r.nome ORDER BY totale_cent DESC`,
+     WHERE o.evento_id = ? AND o.stato <> 'annullato' AND o.pagamento = 'pagato' GROUP BY r.nome ORDER BY totale_cent DESC`,
     [eventoId],
   );
   return {

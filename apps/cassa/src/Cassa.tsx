@@ -16,7 +16,7 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Divider } from '@astryxdesign/core/Divider';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { Icon } from '@astryxdesign/core/Icon';
-import { api, centesimi, euro, type Categoria, type Evento, type Ordine, type Prodotto } from './api.ts';
+import { api, centesimi, euro, type Categoria, type Evento, type Ordine, type OrdineDaPagare, type Prodotto } from './api.ts';
 
 const SCONTRINI = ['1', '2', '3'] as const;
 type IdScontrino = (typeof SCONTRINI)[number];
@@ -43,15 +43,20 @@ export function Cassa({ evento }: { evento: Evento | null }) {
   const [ultimi, setUltimi] = useState<Ordine[]>([]);
   const [errore, setErrore] = useState<string | null>(null);
   const [esito, setEsito] = useState<string | null>(null);
-  const [incasso, setIncasso] = useState(false);
+  // Cosa si sta incassando: lo scontrino aperto o un ordine fatto dal telefono
+  const [incasso, setIncassoStato] = useState<{ ordine?: OrdineDaPagare } | null>(null);
+  const setIncasso = (aperto: boolean) => setIncassoStato(aperto ? {} : null);
+  const [daPagare, setDaPagare] = useState<OrdineDaPagare[]>([]);
+  const [codice, setCodice] = useState('');
   const [ricevuti, setRicevuti] = useState('');
   const [inCorso, setInCorso] = useState(false);
 
   const ricarica = useCallback(async () => {
     try {
-      const [menu, ordini] = await Promise.all([api.menu(), api.ultimiOrdini()]);
+      const [menu, ordini, attesa] = await Promise.all([api.menu(), api.ultimiOrdini(), api.daPagare()]);
       setCategorie(menu.categorie);
       setUltimi(ordini);
+      setDaPagare(attesa);
     } catch (e) {
       setErrore((e as Error).message);
     }
@@ -59,7 +64,7 @@ export function Cassa({ evento }: { evento: Evento | null }) {
 
   useEffect(() => {
     void ricarica();
-    const timer = setInterval(ricarica, 15_000);
+    const timer = setInterval(ricarica, 5_000);
     return () => clearInterval(timer);
   }, [ricarica]);
 
@@ -99,15 +104,19 @@ export function Cassa({ evento }: { evento: Evento | null }) {
     setInCorso(true);
     setErrore(null);
     try {
-      const ordine = await api.creaOrdine(
-        righe.map(([prodottoId, quantita]) => ({ prodottoId, quantita })),
-        'contanti',
-      );
+      const daIncassare = incasso?.ordine;
+      const ordine = daIncassare
+        ? await api.incassa(daIncassare.id, 'contanti')
+        : await api.creaOrdine(
+            righe.map(([prodottoId, quantita]) => ({ prodottoId, quantita })),
+            'contanti',
+          );
       const resto = centesimi(ricevuti);
       setEsito(
         `Ordine n. ${ordine.numero}: ${euro(ordine.totaleCent)}` + (resto !== null && resto >= ordine.totaleCent ? `, resto ${euro(resto - ordine.totaleCent)}` : ''),
       );
-      svuota();
+      if (daIncassare) setCodice('');
+      else svuota();
       setIncasso(false);
       setRicevuti('');
       await ricarica();
@@ -130,8 +139,23 @@ export function Cassa({ evento }: { evento: Evento | null }) {
     await ricarica();
   };
 
+  const totaleIncasso = incasso?.ordine ? incasso.ordine.totaleCent : totale;
   const ricevutiCent = centesimi(ricevuti);
-  const resto = ricevutiCent !== null ? ricevutiCent - totale : null;
+  const resto = ricevutiCent !== null ? ricevutiCent - totaleIncasso : null;
+
+  // Cerca per codice; se ne trova uno solo apre subito l'incasso
+  const cerca = async () => {
+    const testo = codice.trim();
+    if (!testo) return;
+    setErrore(null);
+    try {
+      const trovati = await api.daPagare(testo);
+      if (trovati.length === 1) setIncassoStato({ ordine: trovati[0] });
+      else setErrore(`Nessun ordine da pagare con il codice ${testo.toUpperCase()}`);
+    } catch (e) {
+      setErrore((e as Error).message);
+    }
+  };
 
   if (!evento) {
     return (
@@ -204,6 +228,7 @@ export function Cassa({ evento }: { evento: Evento | null }) {
                     </List>
                   )}
                   <Divider />
+                  <DaIncassare ordini={daPagare} codice={codice} onCodice={setCodice} onCerca={cerca} onIncassa={(o) => setIncassoStato({ ordine: o })} />
                   <UltimiOrdini
                     ordini={ultimi}
                     onAnnulla={(o) => azione(() => api.annulla(o.id))}
@@ -228,12 +253,19 @@ export function Cassa({ evento }: { evento: Evento | null }) {
         </LayoutPanel>
       }
     />
-    <Dialog isOpen={incasso} onOpenChange={setIncasso} purpose="form" width={420} padding={6}>
+    <Dialog isOpen={incasso !== null} onOpenChange={setIncasso} purpose="form" width={420} padding={6}>
       <VStack gap={4}>
-        <Heading level={2}>Incasso in contanti</Heading>
+        <Heading level={2}>{incasso?.ordine ? `Incasso ordine ${incasso.ordine.codice}` : 'Incasso in contanti'}</Heading>
+        {incasso?.ordine && (
+          <List hasDividers>
+            {incasso.ordine.righe.map((r) => (
+              <Item key={r.nome} label={`${r.quantita} × ${r.nome}`} endContent={<Text>{euro(r.prezzoCent * r.quantita)}</Text>} />
+            ))}
+          </List>
+        )}
         <HStack hAlign="between" vAlign="center">
           <Text type="large">Totale</Text>
-          <Heading level={2}>{euro(totale)}</Heading>
+          <Heading level={2}>{euro(totaleIncasso)}</Heading>
         </HStack>
         <TextInput
           label="Contanti ricevuti"
@@ -283,6 +315,49 @@ function riepilogo(o: Ordine): string {
   const conteggi = new Map<string, number>();
   for (const r of o.righe) conteggi.set(r.nome, (conteggi.get(r.nome) ?? 0) + r.quantita);
   return [...conteggi].map(([nome, q]) => `${q} ${nome}`).join(', ');
+}
+
+const minutiMancanti = (iso: string) => Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 60_000));
+
+/** Ordini fatti dal telefono o dai camerieri, che aspettano di essere pagati qui. */
+function DaIncassare(props: {
+  ordini: OrdineDaPagare[];
+  codice: string;
+  onCodice: (v: string) => void;
+  onCerca: () => void;
+  onIncassa: (o: OrdineDaPagare) => void;
+}) {
+  return (
+    <VStack gap={2}>
+      <HStack hAlign="between" vAlign="center">
+        <Heading level={3}>Da incassare</Heading>
+        {props.ordini.length > 0 && <Badge variant="warning" label={props.ordini.length} />}
+      </HStack>
+      <HStack gap={2} vAlign="end">
+        <TextInput
+          label="Codice dell'ordine"
+          isLabelHidden
+          placeholder="Codice, es. K7HQ3"
+          value={props.codice}
+          onChange={(v) => props.onCodice(v.toUpperCase())}
+          onKeyDown={(e) => e.key === 'Enter' && props.onCerca()}
+        />
+        <Button label="Cerca" onClick={props.onCerca} isDisabled={!props.codice.trim()} />
+      </HStack>
+      {props.ordini.length > 0 && (
+        <List hasDividers>
+          {props.ordini.map((o) => (
+            <Item
+              key={o.id}
+              label={`${o.codice} · ${euro(o.totaleCent)}`}
+              description={[o.nome, o.tavolo && `tavolo ${o.tavolo}`, `scade tra ${minutiMancanti(o.scadeAt)} min`].filter(Boolean).join(' · ')}
+              endContent={<Button label={`Incassa ${o.codice}`} size="sm" variant="primary" onClick={() => props.onIncassa(o)}>Incassa</Button>}
+            />
+          ))}
+        </List>
+      )}
+    </VStack>
+  );
 }
 
 function UltimiOrdini({
