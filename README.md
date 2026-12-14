@@ -37,6 +37,16 @@ Con l'utente amministratore trovi la scheda **Gestione**: eventi, menu, stampant
 
 Un ordine può nascere "da pagare" (dal telefono del cliente o da un cameriere): ha un codice di 5 caratteri, non ha ancora numero di ritiro, non va in cucina e non stampa. Alla cassa compare in **Da incassare** o si cerca per codice; all'incasso prende il numero e parte la comanda. Se nessuno lo paga entro 15 minuti scade.
 
+## Biglietto digitale e tabellone
+
+Ogni ordine ha un link privato (`/b/<codice casuale>`) che il cliente apre sul telefono: vede il numero, cosa ha ordinato e lo stato in diretta. Quando la cucina finisce, la pagina diventa verde e il telefono vibra (e suona, se il cliente l'ha attivato). Chi ordina dal telefono vede lì anche il codice da dire alla cassa, finché non paga.
+
+In cassa, dopo l'incasso, il pulsante **Biglietto QR** mostra il codice da inquadrare; lo stesso si trova nel menu di ogni ordine recente. Così si può anche non stampare il foglio per il cliente.
+
+`/tabellone` è la pagina per il televisore: numeri pronti e in preparazione, a caratteri grandi, con un suono quando compare un numero nuovo.
+
+Perché i QR funzionino per chi usa i dati del telefono, il server deve avere un indirizzo pubblico: impostalo in `CUMPA_URL_PUBBLICO` (per esempio `https://sagra.cumpa.org`). Senza, il QR usa l'indirizzo della rete locale e funziona solo per chi è collegato al Wi-Fi della festa.
+
 ## Stampa delle comande
 
 Sul Raspberry Pi il server stampa da solo sulle termiche ESC/POS (58 o 80 mm): USB (`usb` o `/dev/usb/lp0`) o di rete (`192.168.1.50`, porta 9100). Ogni ordine fa un foglio per stampante; le categorie senza stampante usano la predefinita. Le comande stanno in una coda nel database: se la stampante è spenta o senza carta si riprova da sola, e dalla cassa si può ristampare.

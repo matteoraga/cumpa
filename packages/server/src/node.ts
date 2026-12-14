@@ -6,6 +6,7 @@
  *   CUMPA_STATIC cartella dell'interfaccia compilata (predefinita: apps/cassa/dist)
  *   CUMPA_STAMPA "0" per non stampare da questo server (predefinito: stampa)
  *   CUMPA_FUSO   fuso orario delle comande (predefinito: Europe/Rome)
+ *   CUMPA_URL_PUBBLICO indirizzo per i telefoni dei clienti, usato nei QR dei biglietti
  *   CUMPA_CARTELLA_PROVA dove la stampante "prova" salva i fogli (predefinita: ./stampe-prova)
  */
 import { serve } from '@hono/node-server';
@@ -32,7 +33,7 @@ if ((await contaUtenti(db)) === 0) {
   console.log(`\nPrimo avvio: apri l'interfaccia e usa questo codice per creare l'amministratore: ${codiceSetup}\n`);
 }
 
-const app = creaApp({ db, codiceSetup });
+const app = creaApp({ db, codiceSetup, urlPubblico: process.env.CUMPA_URL_PUBBLICO?.replace(/\/$/, '') });
 
 if (existsSync(cartellaStatica)) {
   const radice = relative(process.cwd(), cartellaStatica) || '.';

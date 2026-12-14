@@ -6,3 +6,4 @@ export * from './ordini.ts';
 export { formattaEuro } from './soldi.ts';
 export * from './stampa.ts';
 export * from './escpos.ts';
+export * from './biglietto.ts';

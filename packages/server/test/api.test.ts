@@ -157,3 +157,17 @@ test('stampa: le stampanti le gestisce solo admin, la ristampa la cassa', async 
   assert.equal(stampante.inCoda, 1);
   assert.equal((await chiama(`/api/ordini/${ordine.id}/ristampa`, { corpo: {}, cookie: cookieCassa })).status, 200);
 });
+
+test('biglietto e tabellone si aprono senza login e non rivelano altro', async () => {
+  await preparaFesta();
+  const cookieCassa = await accedi('cassa', 'password-cassa');
+  const ordine = await (await chiama('/api/ordini', { corpo: { metodo: 'contanti', righe: [{ prodottoId: birra, quantita: 1 }] }, cookie: cookieCassa })).json();
+  const r = await chiama(`/api/biglietto/${ordine.token}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  const b = await r.json();
+  assert.equal(b.numero, 1);
+  assert.equal(b.id, undefined); // niente identificativi interni
+  assert.equal((await chiama('/api/biglietto/AAAAAAAAAAAAAAAAAAAAAA')).status, 404);
+  assert.equal((await chiama('/api/tabellone')).status, 200);
+});

@@ -1,6 +1,7 @@
 import type { Db, Statement } from './db.ts';
 import { conflitto, nonTrovato, richiesta, vietato } from './errori.ts';
 import { eventoAttivo } from './menu.ts';
+import { nuovoToken } from './biglietto.ts';
 import { accodaComande, stampantiPerCategoria, statiStampa, type StatoStampa } from './stampa.ts';
 import type { Utente } from './utenti.ts';
 
@@ -33,6 +34,8 @@ export interface OrdineCreato {
   id: string;
   numero: number;
   totaleCent: number;
+  /** Chiave del biglietto digitale (/b/<token>) */
+  token: string;
 }
 
 interface ProdottoPerOrdine {
@@ -144,19 +147,20 @@ export async function creaOrdine(
   const o = await preparaOrdine(db, utente, dati.righe);
 
   const ordineId = crypto.randomUUID();
+  const token = nuovoToken();
   const istruzioni: Statement[] = [
     {
-      sql: `INSERT INTO ordini (id, evento_id, numero, totale_cent, metodo, pagamento, canale, cassa_utente_id, incassato_da, note, pagato_at)
-            VALUES (?, ?, (${PROSSIMO_NUMERO}), ?, ?, 'pagato', 'cassa', ?, ?, ?, ${ORA})
+      sql: `INSERT INTO ordini (id, evento_id, numero, totale_cent, metodo, pagamento, canale, cassa_utente_id, incassato_da, note, pagato_at, token)
+            VALUES (?, ?, (${PROSSIMO_NUMERO}), ?, ?, 'pagato', 'cassa', ?, ?, ?, ${ORA}, ?)
             RETURNING numero`,
-      params: [ordineId, o.eventoId, o.eventoId, o.totaleCent, metodo, utente.id, utente.id, note],
+      params: [ordineId, o.eventoId, o.eventoId, o.totaleCent, metodo, utente.id, utente.id, note, token],
     },
     ...istruzioniRighe(ordineId, o),
     // Pagato: la comanda va in coda insieme all'ordine, nella stessa transazione
     ...accodaComande(ordineId, [...o.stampanti.values()].filter((x): x is string => x !== null)),
   ];
   const risultati = await db.batch(istruzioni);
-  return { id: ordineId, numero: Number(risultati[0]?.[0]?.numero), totaleCent: o.totaleCent };
+  return { id: ordineId, numero: Number(risultati[0]?.[0]?.numero), totaleCent: o.totaleCent, token };
 }
 
 // ── Ordini da pagare ────────────────────────────────────────────────────
@@ -176,6 +180,7 @@ function testoFacoltativo(valore: unknown, max: number): string | null {
 export interface OrdinePrenotato {
   id: string;
   codice: string;
+  token: string;
   totaleCent: number;
   scadeAt: string;
 }
@@ -195,14 +200,15 @@ export async function prenotaOrdine(
   const o = await preparaOrdine(db, utente, dati.righe);
   const ordineId = crypto.randomUUID();
   const scadeAt = new Date(Date.now() + MINUTI_PER_PAGARE * 60_000).toISOString();
+  const token = nuovoToken();
 
   for (let tentativo = 0; ; tentativo++) {
     const codice = nuovoCodice();
     try {
       await db.batch([
         {
-          sql: `INSERT INTO ordini (id, evento_id, totale_cent, pagamento, canale, tavolo, nome_cliente, codice, cassa_utente_id, note, scade_at)
-                VALUES (?, ?, ?, 'da_pagare', ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO ordini (id, evento_id, totale_cent, pagamento, canale, tavolo, nome_cliente, codice, cassa_utente_id, note, scade_at, token)
+                VALUES (?, ?, ?, 'da_pagare', ?, ?, ?, ?, ?, ?, ?, ?)`,
           params: [
             ordineId,
             o.eventoId,
@@ -214,11 +220,12 @@ export async function prenotaOrdine(
             utente?.id ?? null,
             testoFacoltativo(dati.note, 255),
             scadeAt,
+            token,
           ],
         },
         ...istruzioniRighe(ordineId, o),
       ]);
-      return { id: ordineId, codice, totaleCent: o.totaleCent, scadeAt };
+      return { id: ordineId, codice, token, totaleCent: o.totaleCent, scadeAt };
     } catch (e) {
       // Codice già usato (raro): se ne estrae un altro
       if (tentativo < 5 && /UNIQUE.*codice/i.test(String((e as Error).message))) continue;
@@ -270,7 +277,7 @@ export async function incassaOrdine(db: Db, utente: Utente, ordineId: string, me
       sql: `UPDATE ordini SET pagamento = 'pagato', metodo = ?, numero = (${PROSSIMO_NUMERO}),
               incassato_da = ?, pagato_at = ${ORA}
             WHERE id = ? AND pagamento = 'da_pagare' AND stato = 'attivo'
-            RETURNING numero, totale_cent`,
+            RETURNING numero, totale_cent, token`,
       params: [metodo, ordine.evento_id, utente.id, ordineId],
     },
     // Comande solo se l'incasso qui sopra è riuscito, e una volta sola
@@ -285,7 +292,7 @@ export async function incassaOrdine(db: Db, utente: Utente, ordineId: string, me
   ]);
   const pagato = risultati[0]?.[0];
   if (!pagato) throw conflitto('ordine_cambiato', "L'ordine è cambiato nel frattempo: ricarica");
-  return { id: ordineId, numero: Number(pagato.numero), totaleCent: Number(pagato.totale_cent) };
+  return { id: ordineId, numero: Number(pagato.numero), totaleCent: Number(pagato.totale_cent), token: String(pagato.token ?? '') };
 }
 
 export interface OrdineDaPagare {
@@ -338,6 +345,8 @@ export interface OrdineDettaglio {
   metodo: Metodo;
   stato: StatoOrdine;
   creatoAt: string;
+  /** null per gli ordini fatti prima del biglietto digitale */
+  token: string | null;
   stampa: StatoStampa;
   righe: { nome: string; categoria: string; quantita: number; prezzoCent: number; statoCucina: StatoCucina | null }[];
 }
@@ -345,8 +354,8 @@ export interface OrdineDettaglio {
 export async function ultimiOrdini(db: Db, limite = 20): Promise<OrdineDettaglio[]> {
   const evento = await eventoAttivo(db);
   if (!evento) return [];
-  const ordini = await db.all<{ id: string; numero: number; totale_cent: number; metodo: Metodo; stato: StatoOrdine; creato_at: string }>(
-    "SELECT id, numero, totale_cent, metodo, stato, creato_at FROM ordini WHERE evento_id = ? AND pagamento = 'pagato' ORDER BY numero DESC LIMIT ?",
+  const ordini = await db.all<{ id: string; numero: number; totale_cent: number; metodo: Metodo; stato: StatoOrdine; creato_at: string; token: string | null }>(
+    "SELECT id, numero, totale_cent, metodo, stato, creato_at, token FROM ordini WHERE evento_id = ? AND pagamento = 'pagato' ORDER BY numero DESC LIMIT ?",
     [evento.id, Math.min(Math.max(limite, 1), 100)],
   );
   if (ordini.length === 0) return [];
@@ -359,6 +368,7 @@ export async function ultimiOrdini(db: Db, limite = 20): Promise<OrdineDettaglio
   return ordini.map((o) => ({
     id: o.id,
     stampa: stampe.get(o.id) ?? 'nessuna',
+    token: o.token,
     numero: o.numero,
     totaleCent: o.totale_cent,
     metodo: o.metodo,

@@ -21,6 +21,7 @@
     "@astryxdesign/theme-neutral": "^0.7.24",
     "@stylexjs/stylex": "^0.19.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "uqr": "^0.1.3"
   }
 }

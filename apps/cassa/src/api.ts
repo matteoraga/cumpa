@@ -47,7 +47,9 @@ export type Report = {
 export type Stato = {
   daConfigurare: boolean;
   evento: Evento | null;
-  utente: Utente | null;};
+  utente: Utente | null;
+  urlPubblico: string | null;
+};
 export type Prodotto = {
   id: string;
   nome: string;
@@ -67,6 +69,7 @@ export type Ordine = {
   stato: 'attivo' | 'consegnato' | 'annullato';
   creatoAt: string;
   stampa: 'nessuna' | 'attesa' | 'fatta' | 'errore';
+  token: string | null;
   righe: { nome: string; quantita: number; prezzoCent: number; statoCucina: string | null }[];};
 export type OrdineDaPagare = {
   id: string;
@@ -79,6 +82,18 @@ export type OrdineDaPagare = {
   scadeAt: string;
   righe: { nome: string; quantita: number; prezzoCent: number }[];
 };
+export type Biglietto = {
+  evento: string;
+  numero: number | null;
+  codice: string | null;
+  stato: 'da_pagare' | 'in_preparazione' | 'pronto' | 'consegnato' | 'annullato' | 'scaduto';
+  totaleCent: number;
+  scadeAt: string | null;
+  pezziPronti: number;
+  pezziTotali: number;
+  righe: { nome: string; quantita: number }[];
+};
+export type Tabellone = { evento: string | null; inPreparazione: number[]; pronti: number[] };
 export type PezzoCucina = {
   id: string;
   ordineId: string;
@@ -113,14 +128,16 @@ async function chiama<T>(percorso: string, metodo = 'GET', corpo?: unknown): Pro
 
 export const api = {
   stato: () => chiama<Stato>('/stato'),
+  biglietto: (token: string) => chiama<Biglietto>(`/biglietto/${encodeURIComponent(token)}`),
+  tabellone: () => chiama<Tabellone>('/tabellone'),
   setup: (codice: string, username: string, password: string) => chiama<{ utente: Utente }>('/setup', 'POST', { codice, username, password }),
   login: (username: string, password: string) => chiama<{ utente: Utente }>('/login', 'POST', { username, password }),
   logout: () => chiama<void>('/logout', 'POST'),
   menu: () => chiama<{ categorie: Categoria[] }>('/menu'),
   creaOrdine: (righe: { prodottoId: string; quantita: number }[], metodo: string) =>
-    chiama<{ id: string; numero: number; totaleCent: number }>('/ordini', 'POST', { righe, metodo }),
+    chiama<{ id: string; numero: number; totaleCent: number; token: string }>('/ordini', 'POST', { righe, metodo }),
   daPagare: (codice?: string) => chiama<OrdineDaPagare[]>(`/ordini/da-pagare${codice ? `?codice=${encodeURIComponent(codice)}` : ''}`),
-  incassa: (id: string, metodo: string) => chiama<{ id: string; numero: number; totaleCent: number }>(`/ordini/${id}/incassa`, 'POST', { metodo }),
+  incassa: (id: string, metodo: string) => chiama<{ id: string; numero: number; totaleCent: number; token: string }>(`/ordini/${id}/incassa`, 'POST', { metodo }),
   ultimiOrdini: () => chiama<Ordine[]>('/ordini?limite=15'),
   annulla: (id: string) => chiama<void>(`/ordini/${id}/annulla`, 'POST'),
   consegna: (id: string) => chiama<void>(`/ordini/${id}/consegna`, 'POST'),

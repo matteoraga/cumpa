@@ -16,6 +16,7 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Divider } from '@astryxdesign/core/Divider';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { Icon } from '@astryxdesign/core/Icon';
+import { Qr } from './Qr.tsx';
 import { api, centesimi, euro, type Categoria, type Evento, type Ordine, type OrdineDaPagare, type Prodotto } from './api.ts';
 
 const SCONTRINI = ['1', '2', '3'] as const;
@@ -36,13 +37,15 @@ function caricaScontrini(): Scontrini {
   }
 }
 
-export function Cassa({ evento }: { evento: Evento | null }) {
+export function Cassa({ evento, urlPubblico }: { evento: Evento | null; urlPubblico: string }) {
   const [categorie, setCategorie] = useState<Categoria[]>([]);
   const [scontrini, setScontrini] = useState<Scontrini>(caricaScontrini);
   const [attivo, setAttivo] = useState<IdScontrino>('1');
   const [ultimi, setUltimi] = useState<Ordine[]>([]);
   const [errore, setErrore] = useState<string | null>(null);
-  const [esito, setEsito] = useState<string | null>(null);
+  const [esito, setEsito] = useState<{ testo: string; numero: number; token: string } | null>(null);
+  // Biglietto digitale da mostrare al cliente come QR
+  const [qr, setQr] = useState<{ numero: number; token: string } | null>(null);
   // Cosa si sta incassando: lo scontrino aperto o un ordine fatto dal telefono
   const [incasso, setIncassoStato] = useState<{ ordine?: OrdineDaPagare } | null>(null);
   const setIncasso = (aperto: boolean) => setIncassoStato(aperto ? {} : null);
@@ -112,9 +115,11 @@ export function Cassa({ evento }: { evento: Evento | null }) {
             'contanti',
           );
       const resto = centesimi(ricevuti);
-      setEsito(
-        `Ordine n. ${ordine.numero}: ${euro(ordine.totaleCent)}` + (resto !== null && resto >= ordine.totaleCent ? `, resto ${euro(resto - ordine.totaleCent)}` : ''),
-      );
+      setEsito({
+        testo: `Ordine n. ${ordine.numero}: ${euro(ordine.totaleCent)}` + (resto !== null && resto >= ordine.totaleCent ? `, resto ${euro(resto - ordine.totaleCent)}` : ''),
+        numero: ordine.numero,
+        token: ordine.token,
+      });
       if (daIncassare) setCodice('');
       else svuota();
       setIncasso(false);
@@ -172,7 +177,14 @@ export function Cassa({ evento }: { evento: Evento | null }) {
         <LayoutContent padding={4}>
           <VStack gap={6}>
             {errore && <Banner status="error" title={errore} onDismiss={() => setErrore(null)} />}
-            {esito && <Banner status="success" title={esito} onDismiss={() => setEsito(null)} />}
+            {esito && (
+              <Banner
+                status="success"
+                title={esito.testo}
+                endContent={esito.token ? <Button label="Biglietto QR" size="sm" onClick={() => setQr(esito)} /> : undefined}
+                onDismiss={() => setEsito(null)}
+              />
+            )}
             {categorie.map((c) => (
               <VStack key={c.id} gap={2}>
                 <Heading level={2}>{c.nome}</Heading>
@@ -234,6 +246,7 @@ export function Cassa({ evento }: { evento: Evento | null }) {
                     onAnnulla={(o) => azione(() => api.annulla(o.id))}
                     onConsegna={(o) => azione(() => api.consegna(o.id))}
                     onRistampa={(o) => azione(() => api.ristampa(o.id))}
+                    onBiglietto={(o) => o.token && setQr({ numero: o.numero, token: o.token })}
                   />
                 </VStack>
               </LayoutContent>
@@ -286,6 +299,23 @@ export function Cassa({ evento }: { evento: Evento | null }) {
           <Button label="Conferma incasso" variant="primary" isLoading={inCorso} onClick={conferma} />
         </HStack>
       </VStack>
+    </Dialog>
+    <Dialog isOpen={qr !== null} onOpenChange={(aperta) => !aperta && setQr(null)} width={380} padding={6}>
+      {qr && (
+        <VStack gap={3} hAlign="center">
+          <Heading level={2}>Biglietto dell'ordine n. {qr.numero}</Heading>
+          <Text color="secondary">Il cliente lo inquadra e segue l'ordine sul telefono: vibra quando è pronto.</Text>
+          <Qr testo={`${urlPubblico}/b/${qr.token}`} etichetta={`QR del biglietto dell'ordine ${qr.numero}`} />
+          {/^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(urlPubblico) && (
+            <Banner
+              status="warning"
+              title="Indirizzo della rete locale"
+              description="Funziona solo per chi è collegato al Wi-Fi della festa. Per i telefoni con internet serve un indirizzo pubblico (CUMPA_URL_PUBBLICO)."
+            />
+          )}
+          <Button label="Chiudi" variant="primary" width="100%" onClick={() => setQr(null)} />
+        </VStack>
+      )}
     </Dialog>
     </>
   );
@@ -365,11 +395,13 @@ function UltimiOrdini({
   onAnnulla,
   onConsegna,
   onRistampa,
+  onBiglietto,
 }: {
   ordini: Ordine[];
   onAnnulla: (o: Ordine) => void;
   onConsegna: (o: Ordine) => void;
   onRistampa: (o: Ordine) => void;
+  onBiglietto: (o: Ordine) => void;
 }) {
   if (ordini.length === 0) return null;
   return (
@@ -377,6 +409,7 @@ function UltimiOrdini({
       {ordini.map((o) => {
         const iniziato = o.righe.some((r) => r.statoCucina === 'preparazione' || r.statoCucina === 'pronto');
         const azioni = [
+          ...(o.token ? [{ label: 'Mostra biglietto QR', onClick: () => onBiglietto(o) }] : []),
           ...(o.stampa !== 'nessuna' ? [{ label: 'Ristampa comanda', onClick: () => onRistampa(o) }] : []),
           ...(o.stato === 'attivo' && !iniziato ? [{ label: 'Annulla ordine', variant: 'destructive' as const, onClick: () => onAnnulla(o) }] : []),
         ];

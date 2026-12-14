@@ -12,12 +12,22 @@ import { Accesso } from './Accesso.tsx';
 import { Cassa } from './Cassa.tsx';
 import { Cucina } from './Cucina.tsx';
 import { Gestione } from './Gestione.tsx';
+import { Biglietto } from './pubblico/Biglietto.tsx';
+import { Tabellone } from './pubblico/Tabellone.tsx';
 
 type Vista = 'cassa' | 'cucina' | 'gestione';
 const PERCORSI: Record<Vista, string> = { cassa: '/', cucina: '/cucina', gestione: '/gestione' };
 const vistaDaPercorso = (): Vista => (location.pathname.startsWith('/cucina') ? 'cucina' : location.pathname.startsWith('/gestione') ? 'gestione' : 'cassa');
 
+/** Pagine pubbliche (biglietto del cliente, tabellone): niente login. */
 export function App() {
+  const biglietto = /^\/b\/([A-Za-z0-9_-]{22})$/.exec(location.pathname);
+  if (biglietto) return <Biglietto token={biglietto[1]!} />;
+  if (location.pathname === '/tabellone') return <Tabellone />;
+  return <AppRiservata />;
+}
+
+function AppRiservata() {
   const [stato, setStato] = useState<Stato | null>(null);
   const [vista, setVista] = useState<Vista>(vistaDaPercorso);
 
@@ -76,7 +86,7 @@ export function App() {
         />
       }
     >
-      {vista === 'cucina' ? <Cucina /> : vista === 'gestione' ? <Gestione onCambioEvento={aggiorna} /> : <Cassa evento={stato.evento} />}
+      {vista === 'cucina' ? <Cucina /> : vista === 'gestione' ? <Gestione onCambioEvento={aggiorna} /> : <Cassa evento={stato.evento} urlPubblico={stato.urlPubblico ?? location.origin} />}
     </AppShell>
   );
 }

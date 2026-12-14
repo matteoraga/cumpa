@@ -14,6 +14,8 @@ import {
   type Ruolo,
   ErroreCumpa,
   aggiornaCategoria,
+  biglietto,
+  tabellone,
   aggiornaProdotto,
   aggiornaStampante,
   accodaProva,
@@ -63,6 +65,11 @@ export interface OpzioniApp {
    * raggiunga un server appena installato potrebbe prenderne il controllo.
    */
   codiceSetup?: string;
+  /**
+   * Indirizzo con cui i telefoni dei clienti raggiungono questo server
+   * (per esempio https://sagra.cumpa.org). Finisce nei QR dei biglietti.
+   */
+  urlPubblico?: string;
 }
 
 type Env = { Variables: { utente: Utente | null } };
@@ -79,7 +86,7 @@ function limitatoreLogin() {
   };
 }
 
-export function creaApp({ db, codiceSetup }: OpzioniApp) {
+export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
   const app = new Hono<Env>();
   const controllaLogin = limitatoreLogin();
 
@@ -123,6 +130,7 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
       daConfigurare: (await contaUtenti(db)) === 0,
       evento: await eventoAttivo(db),
       utente: c.get('utente'),
+      urlPubblico: urlPubblico ?? null,
     }),
   );
 
@@ -150,6 +158,18 @@ export function creaApp({ db, codiceSetup }: OpzioniApp) {
     if (token) await logout(db, token);
     deleteCookie(c, COOKIE, { path: '/' });
     return c.body(null, 204);
+  });
+
+  // ── Pubblico: biglietto digitale e tabellone, senza login ────────────
+
+  app.get('/api/biglietto/:token', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await biglietto(db, c.req.param('token')));
+  });
+
+  app.get('/api/tabellone', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await tabellone(db));
   });
 
   // ── Cassa ─────────────────────────────────────────────────────────────
