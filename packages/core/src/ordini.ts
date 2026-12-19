@@ -1,5 +1,5 @@
 import type { Db, Statement } from './db.ts';
-import { conflitto, nonTrovato, richiesta, vietato } from './errori.ts';
+import { ErroreCumpa, conflitto, nonTrovato, richiesta, vietato } from './errori.ts';
 import { eventoAttivo } from './menu.ts';
 import { nuovoToken } from './biglietto.ts';
 import { accodaComande, stampantiPerCategoria, statiStampa, type StatoStampa } from './stampa.ts';
@@ -179,7 +179,8 @@ function testoFacoltativo(valore: unknown, max: number): string | null {
 
 export interface OrdinePrenotato {
   id: string;
-  codice: string;
+  /** null per gli ordini che si pagano solo online: la cassa non li incassa */
+  codice: string | null;
   token: string;
   totaleCent: number;
   scadeAt: string;
@@ -193,7 +194,7 @@ export interface OrdinePrenotato {
 export async function prenotaOrdine(
   db: Db,
   utente: Utente | null,
-  dati: { righe: unknown; canale: unknown; tavolo?: unknown; nome?: unknown; note?: unknown },
+  dati: { righe: unknown; canale: unknown; tavolo?: unknown; nome?: unknown; note?: unknown; soloOnline?: boolean },
 ): Promise<OrdinePrenotato> {
   const canale = dati.canale as Canale;
   if (canale !== 'tavolo' && canale !== 'cliente') throw richiesta('canale_non_valido');
@@ -203,7 +204,7 @@ export async function prenotaOrdine(
   const token = nuovoToken();
 
   for (let tentativo = 0; ; tentativo++) {
-    const codice = nuovoCodice();
+    const codice = dati.soloOnline ? null : nuovoCodice();
     try {
       await db.batch([
         {
@@ -234,6 +235,42 @@ export async function prenotaOrdine(
   }
 }
 
+/** Limiti per chi ordina dal telefono senza login: tengono a bada scherzi e abusi. */
+export const MAX_PEZZI_TELEFONO = 30;
+export const MAX_IN_ATTESA_TELEFONO = 60;
+
+/**
+ * Ordine fatto dal cliente sul proprio telefono: nasce da pagare e la cassa lo
+ * incassa col codice. Funziona solo se l'evento ha gli ordini dal telefono
+ * accesi. Finché non è pagato non occupa la cucina, e gli ordini in attesa
+ * hanno un tetto: chi ne manda a raffica non può riempire la cassa.
+ */
+export async function ordinaDaTelefono(
+  db: Db,
+  dati: { righe: unknown; nome?: unknown; tavolo?: unknown; note?: unknown },
+  opzioni: { onlineDisponibile?: boolean } = {},
+): Promise<OrdinePrenotato> {
+  const evento = await eventoAttivo(db);
+  if (!evento) throw conflitto('nessun_evento_attivo', 'In questo momento non si può ordinare');
+  if (!evento.ordiniTelefono) throw vietato('Gli ordini dal telefono sono chiusi: ordina alla cassa');
+  const soloOnline = evento.telefonoPagamento === 'online';
+  // Senza un gateway configurato l'ordine non si potrebbe mai pagare: meglio dirlo subito
+  if (soloOnline && !opzioni.onlineDisponibile) throw conflitto('pagamento_online_non_configurato', 'Il pagamento online non è disponibile: ordina alla cassa');
+  const pezzi = normalizzaRighe(dati.righe).reduce((s, r) => s + r.quantita, 0);
+  if (pezzi > MAX_PEZZI_TELEFONO) {
+    throw richiesta('ordine_troppo_grande', `Dal telefono si ordinano al massimo ${MAX_PEZZI_TELEFONO} pezzi: per di più passa alla cassa`);
+  }
+  await scadiOrdini(db);
+  const attesa = await db.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM ordini WHERE evento_id = ? AND canale = 'cliente' AND pagamento = 'da_pagare' AND stato = 'attivo'",
+    [evento.id],
+  );
+  if ((attesa?.n ?? 0) >= MAX_IN_ATTESA_TELEFONO) {
+    throw new ErroreCumpa(429, 'troppi_ordini_in_attesa', 'Ci sono troppi ordini in attesa di pagamento: riprova tra qualche minuto o ordina alla cassa');
+  }
+  return prenotaOrdine(db, null, { righe: dati.righe, canale: 'cliente', nome: dati.nome, tavolo: dati.tavolo, note: dati.note, soloOnline });
+}
+
 /** Annulla gli ordini da pagare scaduti. Si chiama prima di leggerli o incassarli. */
 export async function scadiOrdini(db: Db): Promise<number> {
   const r = await db.run(
@@ -252,12 +289,13 @@ export async function incassaOrdine(db: Db, utente: Utente, ordineId: string, me
   const metodo = metodoRichiesto as Metodo;
   if (!METODI_ATTIVI.includes(metodo)) throw richiesta('metodo_non_disponibile', 'Metodo di pagamento non disponibile');
   await scadiOrdini(db);
-  const ordine = await db.get<{ evento_id: string; pagamento: string; stato: StatoOrdine; annullato_motivo: string | null }>(
-    'SELECT evento_id, pagamento, stato, annullato_motivo FROM ordini WHERE id = ?',
+  const ordine = await db.get<{ evento_id: string; pagamento: string; stato: StatoOrdine; annullato_motivo: string | null; codice: string | null }>(
+    'SELECT evento_id, pagamento, stato, annullato_motivo, codice FROM ordini WHERE id = ?',
     [ordineId],
   );
   if (!ordine) throw nonTrovato('ordine_non_trovato');
   if (ordine.pagamento === 'pagato') throw conflitto('gia_pagato', 'Ordine già pagato');
+  if (ordine.codice === null) throw vietato('Questo ordine si paga solo online');
   if (ordine.stato === 'annullato') {
     throw conflitto(ordine.annullato_motivo === 'scaduto' ? 'ordine_scaduto' : 'ordine_annullato', ordine.annullato_motivo === 'scaduto' ? 'Ordine scaduto: va rifatto' : 'Ordine annullato');
   }
@@ -280,19 +318,114 @@ export async function incassaOrdine(db: Db, utente: Utente, ordineId: string, me
             RETURNING numero, totale_cent, token`,
       params: [metodo, ordine.evento_id, utente.id, ordineId],
     },
-    // Comande solo se l'incasso qui sopra è riuscito, e una volta sola
-    {
-      sql: `INSERT INTO stampe (id, ordine_id, stampante_id)
-            SELECT lower(hex(randomblob(16))), ?, stampante_id FROM (
-              SELECT DISTINCT stampante_id FROM ordine_righe WHERE ordine_id = ? AND stampante_id IS NOT NULL)
-            WHERE EXISTS (SELECT 1 FROM ordini WHERE id = ? AND pagamento = 'pagato')
-              AND NOT EXISTS (SELECT 1 FROM stampe WHERE ordine_id = ?)`,
-      params: [ordineId, ordineId, ordineId, ordineId],
-    },
+    comandeDopoIncasso(ordineId),
   ]);
   const pagato = risultati[0]?.[0];
   if (!pagato) throw conflitto('ordine_cambiato', "L'ordine è cambiato nel frattempo: ricarica");
   return { id: ordineId, numero: Number(pagato.numero), totaleCent: Number(pagato.totale_cent), token: String(pagato.token ?? '') };
+}
+
+/** Comande solo se l'incasso nella stessa transazione è riuscito, e una volta sola. */
+function comandeDopoIncasso(ordineId: string): Statement {
+  return {
+    sql: `INSERT INTO stampe (id, ordine_id, stampante_id)
+          SELECT lower(hex(randomblob(16))), ?, stampante_id FROM (
+            SELECT DISTINCT stampante_id FROM ordine_righe WHERE ordine_id = ? AND stampante_id IS NOT NULL)
+          WHERE EXISTS (SELECT 1 FROM ordini WHERE id = ? AND pagamento = 'pagato')
+            AND NOT EXISTS (SELECT 1 FROM stampe WHERE ordine_id = ?)`,
+    params: [ordineId, ordineId, ordineId, ordineId],
+  };
+}
+
+// ── Pagamento online ────────────────────────────────────────────────────
+
+export interface OrdineDaPagareOnline {
+  id: string;
+  totaleCent: number;
+  scadeAt: string;
+  /** Id del pagamento già aperto presso il gateway, se c'è */
+  pagamentoRif: string | null;
+}
+
+/** L'ordine di un biglietto, se si può ancora pagare. */
+export async function ordineDaPagareOnline(db: Db, token: string): Promise<OrdineDaPagareOnline> {
+  await scadiOrdini(db);
+  const o = /^[A-Za-z0-9_-]{22}$/.test(token)
+    ? await db.get<{ id: string; totale_cent: number; scade_at: string; pagamento_rif: string | null; pagamento: string; stato: StatoOrdine }>(
+        'SELECT id, totale_cent, scade_at, pagamento_rif, pagamento, stato FROM ordini WHERE token = ?',
+        [token],
+      )
+    : undefined;
+  if (!o) throw nonTrovato('biglietto_non_trovato', 'Biglietto non trovato');
+  if (o.pagamento === 'pagato') throw conflitto('gia_pagato', 'Ordine già pagato');
+  if (o.stato !== 'attivo') throw conflitto('ordine_scaduto', 'Ordine scaduto: va rifatto');
+  return { id: o.id, totaleCent: o.totale_cent, scadeAt: o.scade_at, pagamentoRif: o.pagamento_rif };
+}
+
+/** Lega all'ordine il pagamento aperto presso il gateway (una volta sola). */
+export async function registraPagamentoOnline(db: Db, ordineId: string, rif: string): Promise<void> {
+  await db.run("UPDATE ordini SET pagamento_rif = ? WHERE id = ? AND pagamento = 'da_pagare' AND pagamento_rif IS NULL", [rif, ordineId]);
+  const o = await db.get<{ pagamento_rif: string | null }>('SELECT pagamento_rif FROM ordini WHERE id = ?', [ordineId]);
+  if (o?.pagamento_rif !== rif) throw conflitto('pagamento_diverso', "Per quest'ordine c'è già un altro pagamento aperto");
+}
+
+/** Il pagamento online da controllare per un biglietto: solo finché l'ordine non è pagato. */
+export async function pagamentoInSospeso(db: Db, filtro: { token: string } | { rif: string }): Promise<{ rif: string; ordineId: string } | null> {
+  const [colonna, valore] = 'token' in filtro ? ['token', filtro.token] : ['pagamento_rif', filtro.rif];
+  const o = await db.get<{ id: string; pagamento_rif: string }>(
+    `SELECT id, pagamento_rif FROM ordini
+     WHERE ${colonna} = ? AND pagamento = 'da_pagare' AND pagamento_rif IS NOT NULL
+       AND (stato = 'attivo' OR annullato_motivo = 'scaduto')`,
+    [valore],
+  );
+  return o ? { rif: o.pagamento_rif, ordineId: o.id } : null;
+}
+
+/**
+ * Segna pagato un ordine dopo che il gateway ha confermato il pagamento.
+ * Chi chiama deve aver letto stato e importo dal gateway, mai dal telefono
+ * del cliente. L'importo deve essere quello dell'ordine. Se il pagamento è
+ * arrivato a ordine appena scaduto, i soldi sono stati presi: l'ordine torna
+ * valido. Chiamarla due volte non fa danni.
+ */
+export async function confermaPagamentoOnline(
+  db: Db,
+  dati: { rif: string; metodo: Exclude<Metodo, 'contanti'>; importoCent: number },
+): Promise<OrdineCreato | null> {
+  const o = await db.get<{ id: string; evento_id: string; totale_cent: number; pagamento: string; numero: number | null; token: string | null }>(
+    'SELECT id, evento_id, totale_cent, pagamento, numero, token FROM ordini WHERE pagamento_rif = ?',
+    [dati.rif],
+  );
+  if (!o) return null;
+  if (o.pagamento === 'pagato') return { id: o.id, numero: Number(o.numero), totaleCent: o.totale_cent, token: o.token ?? '' };
+  if (dati.importoCent !== o.totale_cent) throw conflitto('importo_diverso', "L'importo pagato non corrisponde all'ordine");
+  const risultati = await db.batch([
+    {
+      sql: `UPDATE ordini SET pagamento = 'pagato', metodo = ?, numero = (${PROSSIMO_NUMERO}), pagato_at = ${ORA},
+              stato = 'attivo', annullato_at = NULL, annullato_motivo = NULL
+            WHERE id = ? AND pagamento = 'da_pagare' AND (stato = 'attivo' OR annullato_motivo = 'scaduto')
+            RETURNING numero`,
+      params: [dati.metodo, o.evento_id, o.id],
+    },
+    comandeDopoIncasso(o.id),
+  ]);
+  const pagato = risultati[0]?.[0];
+  if (!pagato) return null;
+  return { id: o.id, numero: Number(pagato.numero), totaleCent: o.totale_cent, token: o.token ?? '' };
+}
+
+/** Come è stato pagato un ordine: serve per rimborsarlo quando si annulla. */
+export async function pagamentoDiOrdine(db: Db, ordineId: string): Promise<{ metodo: Metodo | null; rif: string | null; totaleCent: number } | null> {
+  const o = await db.get<{ metodo: Metodo | null; pagamento_rif: string | null; totale_cent: number }>(
+    'SELECT metodo, pagamento_rif, totale_cent FROM ordini WHERE id = ?',
+    [ordineId],
+  );
+  return o ? { metodo: o.metodo, rif: o.pagamento_rif, totaleCent: o.totale_cent } : null;
+}
+
+/** Annota sull'ordine annullato com'è andato il rimborso. */
+export async function segnaRimborso(db: Db, ordineId: string, riuscito: boolean): Promise<void> {
+  await db.run("UPDATE ordini SET annullato_motivo = ? WHERE id = ? AND stato = 'annullato'", [riuscito ? 'rimborsato' : 'rimborso_fallito', ordineId]);
 }
 
 export interface OrdineDaPagare {
@@ -315,7 +448,7 @@ export async function ordiniDaPagare(db: Db, codice?: string): Promise<OrdineDaP
   const filtro = codice ? 'AND codice = ?' : '';
   const ordini = await db.all<{ id: string; codice: string; canale: Canale; tavolo: string | null; nome_cliente: string | null; totale_cent: number; creato_at: string; scade_at: string }>(
     `SELECT id, codice, canale, tavolo, nome_cliente, totale_cent, creato_at, scade_at FROM ordini
-     WHERE evento_id = ? AND pagamento = 'da_pagare' AND stato = 'attivo' ${filtro}
+     WHERE evento_id = ? AND pagamento = 'da_pagare' AND stato = 'attivo' AND codice IS NOT NULL ${filtro}
      ORDER BY creato_at LIMIT 50`,
     codice ? [evento.id, codice.trim().toUpperCase()] : [evento.id],
   );

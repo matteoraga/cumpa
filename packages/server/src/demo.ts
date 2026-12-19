@@ -5,7 +5,7 @@
  *   CUMPA_DB=demo.db npm run seed --workspace @cumpa/server
  */
 import { existsSync } from 'node:fs';
-import { attivaEvento, creaCategoria, creaEvento, creaProdotto, creaStampante, creaUtente } from '@cumpa/core';
+import { attivaEvento, impostaOrdiniTelefono, creaCategoria, creaEvento, creaProdotto, creaStampante, creaUtente } from '@cumpa/core';
 import { apriDatabase, migra } from '@cumpa/core/node';
 
 const percorso = process.env.CUMPA_DB ?? 'demo.db';
@@ -69,6 +69,7 @@ for (const cat of menu) {
 
 const evento = await creaEvento(db, { nome: 'Festa di prova', data: new Date().toISOString().slice(0, 10) });
 await attivaEvento(db, evento.id);
+await impostaOrdiniTelefono(db, evento.id, true);
 
 console.log(`Database di prova creato in ${percorso}`);
 console.log('Utenti di prova (password pubbliche, solo demo):');

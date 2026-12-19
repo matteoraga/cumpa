@@ -44,6 +44,17 @@ import {
   creaUtente,
   elencoEventi,
   eventoAttivo,
+  impostaOrdiniTelefono,
+  impostaPagamentoTelefono,
+  confermaPagamentoOnline,
+  ordineDaPagareOnline,
+  pagamentoDiOrdine,
+  pagamentoInSospeso,
+  registraPagamentoOnline,
+  segnaRimborso,
+  conflitto,
+  menuPubblico,
+  ordinaDaTelefono,
   login,
   logout,
   menuCassa,
@@ -55,6 +66,7 @@ import {
   utenteDaToken,
   vietato,
 } from '@cumpa/core';
+import type { Satispay } from './satispay.ts';
 
 const COOKIE = 'cumpa_sessione';
 
@@ -70,25 +82,61 @@ export interface OpzioniApp {
    * (per esempio https://sagra.cumpa.org). Finisce nei QR dei biglietti.
    */
   urlPubblico?: string;
+  /**
+   * Indirizzo di rete di chi chiama, per limitare gli ordini dal telefono.
+   * Senza, vale solo il tetto degli ordini in attesa.
+   */
+  ipCliente?: (c: Context) => string | undefined;
+  /** Pagamenti con Satispay; senza, gli ordini dal telefono si pagano solo alla cassa */
+  satispay?: Satispay;
 }
 
 type Env = { Variables: { utente: Utente | null } };
 
-/** Limita i tentativi di login: 10 ogni 15 minuti per nome utente. */
-function limitatoreLogin() {
+/** Al massimo `massimo` tentativi ogni `minuti` per chiave; oltre, risponde 429. */
+function limitatore(massimo: number, minuti: number, messaggio: string) {
   const tentativi = new Map<string, number[]>();
   return (chiave: string) => {
     const ora = Date.now();
-    const recenti = (tentativi.get(chiave) ?? []).filter((t) => ora - t < 15 * 60_000);
-    if (recenti.length >= 10) throw new ErroreCumpa(429, 'troppi_tentativi', 'Troppi tentativi: riprova tra qualche minuto');
+    // Ogni tanto si buttano le chiavi vecchie, così la memoria non cresce per tutta la festa
+    if (tentativi.size > 5000) {
+      for (const [k, t] of tentativi) if (ora - (t.at(-1) ?? 0) >= minuti * 60_000) tentativi.delete(k);
+    }
+    const recenti = (tentativi.get(chiave) ?? []).filter((t) => ora - t < minuti * 60_000);
+    if (recenti.length >= massimo) throw new ErroreCumpa(429, 'troppi_tentativi', messaggio);
     recenti.push(ora);
     tentativi.set(chiave, recenti);
   };
 }
 
-export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
+export function creaApp({ db, codiceSetup, urlPubblico, ipCliente, satispay }: OpzioniApp) {
   const app = new Hono<Env>();
-  const controllaLogin = limitatoreLogin();
+  // Login: 10 ogni 15 minuti per nome utente
+  const controllaLogin = limitatore(10, 15, 'Troppi tentativi: riprova tra qualche minuto');
+  // Ordini dal telefono: 6 ogni 10 minuti per indirizzo
+  const controllaOrdini = limitatore(6, 10, 'Hai fatto troppi ordini: aspetta qualche minuto o ordina alla cassa');
+
+  // Apertura di un pagamento: 10 ogni 10 minuti per biglietto
+  const controllaPagamenti = limitatore(10, 10, 'Troppi tentativi di pagamento: aspetta qualche minuto');
+
+  /**
+   * Chiede a Satispay com'è finito il pagamento di un ordine e, se è stato
+   * accettato per l'importo giusto, segna l'ordine pagato. È l'unico punto in
+   * cui un ordine diventa pagato online. Per ogni pagamento si chiede al
+   * massimo ogni 3 secondi, e mai più dopo un esito definitivo.
+   */
+  const ultimaVerifica = new Map<string, number>();
+  async function verificaSatispay(rif: string): Promise<void> {
+    if (!satispay) return;
+    const ora = Date.now();
+    if (ora - (ultimaVerifica.get(rif) ?? 0) < 3_000) return;
+    if (ultimaVerifica.size > 5000) ultimaVerifica.clear();
+    ultimaVerifica.set(rif, ora);
+    const p = await satispay.pagamento(rif);
+    if (p.stato === 'ACCEPTED') await confermaPagamentoOnline(db, { rif, metodo: 'satispay', importoCent: p.importoCent });
+    // Rifiutato o scaduto: non cambierà più, inutile richiederlo
+    if (p.stato === 'CANCELED') ultimaVerifica.set(rif, Number.MAX_SAFE_INTEGER);
+  }
 
   const leggiJson = async (c: Context) => {
     try {
@@ -131,6 +179,7 @@ export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
       evento: await eventoAttivo(db),
       utente: c.get('utente'),
       urlPubblico: urlPubblico ?? null,
+      pagamentiOnline: satispay ? ['satispay'] : [],
     }),
   );
 
@@ -164,12 +213,61 @@ export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
 
   app.get('/api/biglietto/:token', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json(await biglietto(db, c.req.param('token')));
+    const token = c.req.param('token');
+    // Chi torna da Satispay vede subito l'esito, anche se l'avviso non è arrivato
+    // (succede quando il server è raggiungibile solo dalla rete della festa)
+    const sospeso = satispay ? await pagamentoInSospeso(db, { token }) : null;
+    if (sospeso) await verificaSatispay(sospeso.rif).catch((e) => console.error('Verifica Satispay non riuscita:', (e as Error).message));
+    const b = await biglietto(db, token);
+    return c.json({ ...b, satispay: Boolean(satispay) && b.stato === 'da_pagare' });
+  });
+
+  // Apre il pagamento Satispay di un ordine e dice al telefono dove andare a pagare
+  app.post('/api/pubblico/biglietto/:token/satispay', async (c) => {
+    if (!satispay) throw conflitto('pagamento_online_non_configurato', 'Il pagamento con Satispay non è disponibile');
+    const token = c.req.param('token');
+    const ordine = await ordineDaPagareOnline(db, token);
+    controllaPagamenti(token);
+    const base = urlPubblico ?? new URL(c.req.url).origin;
+    const p = await satispay.creaPagamento({
+      importoCent: ordine.totaleCent,
+      codiceEsterno: `Cumpà ${ordine.id.slice(0, 8)}`,
+      urlAvviso: `${base}/api/pubblico/satispay/avviso?payment_id={uuid}`,
+      urlRitorno: `${base}/b/${token}`,
+      scadeAt: ordine.scadeAt,
+      chiaveIdempotenza: `ordine-${ordine.id}`,
+    });
+    if (p.importoCent !== ordine.totaleCent || !p.urlPagamento) throw conflitto('satispay_risposta_inattesa', 'Satispay ha risposto in modo inatteso: paga alla cassa');
+    await registraPagamentoOnline(db, ordine.id, p.id);
+    return c.json({ url: p.urlPagamento });
+  });
+
+  // Satispay avvisa che un pagamento ha cambiato stato. L'avviso non è una prova:
+  // dice solo quale pagamento rileggere, e solo se è di un nostro ordine in attesa.
+  app.get('/api/pubblico/satispay/avviso', async (c) => {
+    const rif = c.req.query('payment_id') ?? '';
+    if (/^[0-9a-f-]{36}$/i.test(rif) && (await pagamentoInSospeso(db, { rif }))) await verificaSatispay(rif);
+    return c.body(null, 204);
   });
 
   app.get('/api/tabellone', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json(await tabellone(db));
+  });
+
+  app.get('/api/pubblico/menu', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await menuPubblico(db));
+  });
+
+  // Ordine dal telefono del cliente: nasce da pagare, la cassa lo incassa col codice
+  app.post('/api/pubblico/ordini', async (c) => {
+    const dati = await leggiJson(c);
+    const ip = ipCliente?.(c);
+    if (ip) controllaOrdini(ip);
+    const o = await ordinaDaTelefono(db, { righe: dati.righe, nome: dati.nome, tavolo: dati.tavolo, note: dati.note }, { onlineDisponibile: Boolean(satispay) });
+    // L'id interno non serve al cliente: gli basta la chiave del biglietto
+    return c.json({ token: o.token, codice: o.codice, totaleCent: o.totaleCent, scadeAt: o.scadeAt }, 201);
   });
 
   // ── Cassa ─────────────────────────────────────────────────────────────
@@ -182,7 +280,7 @@ export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
     return c.json(await creaOrdine(db, utente, { righe: dati.righe, metodo: dati.metodo, note: dati.note }), 201);
   });
 
-  // Ordine da pagare dopo (cameriere, e presto il telefono del cliente)
+  // Ordine da pagare dopo, preso da un cameriere
   app.post('/api/ordini/prenota', async (c) => {
     const utente = ruolo(c, 'cassa');
     const dati = await leggiJson(c);
@@ -207,7 +305,22 @@ export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
 
   app.post('/api/ordini/:id/annulla', async (c) => {
     ruolo(c, 'cassa');
-    await annullaOrdine(db, c.req.param('id'));
+    const id = c.req.param('id');
+    const pagamento = await pagamentoDiOrdine(db, id);
+    await annullaOrdine(db, id);
+    // Pagato con Satispay: i soldi tornano al cliente. Prima si annulla, così la
+    // cucina non prepara un ordine rimborsato; se il rimborso non riesce lo si dice.
+    if (pagamento?.metodo === 'satispay' && pagamento.rif) {
+      try {
+        if (!satispay) throw new Error('Satispay non è configurato su questo server');
+        await satispay.rimborsa({ pagamentoId: pagamento.rif, importoCent: pagamento.totaleCent, codiceEsterno: `Rimborso ${id.slice(0, 8)}`, chiaveIdempotenza: `rimborso-${id}` });
+        await segnaRimborso(db, id, true);
+      } catch (e) {
+        await segnaRimborso(db, id, false);
+        console.error('Rimborso Satispay non riuscito:', (e as Error).message);
+        throw new ErroreCumpa(502, 'rimborso_non_riuscito', 'Ordine annullato, ma il rimborso Satispay non è riuscito: rimborsa il cliente a mano e avvisa un amministratore');
+      }
+    }
     return c.body(null, 204);
   });
 
@@ -264,6 +377,17 @@ export function creaApp({ db, codiceSetup, urlPubblico }: OpzioniApp) {
   app.post('/api/eventi/:id/disattiva', async (c) => {
     ruolo(c, 'admin');
     await disattivaEvento(db, c.req.param('id'));
+    return c.body(null, 204);
+  });
+
+  app.patch('/api/eventi/:id', async (c) => {
+    ruolo(c, 'admin');
+    const dati = await leggiJson(c);
+    if (dati.telefonoPagamento !== undefined) {
+      if (dati.telefonoPagamento === 'online' && !satispay) throw conflitto('pagamento_online_non_configurato', 'Prima va collegato Satispay a questo server');
+      await impostaPagamentoTelefono(db, c.req.param('id'), dati.telefonoPagamento);
+    }
+    if (dati.ordiniTelefono !== undefined) await impostaOrdiniTelefono(db, c.req.param('id'), dati.ordiniTelefono);
     return c.body(null, 204);
   });
 

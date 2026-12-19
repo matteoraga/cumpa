@@ -7,10 +7,13 @@
  *   CUMPA_STAMPA "0" per non stampare da questo server (predefinito: stampa)
  *   CUMPA_FUSO   fuso orario delle comande (predefinito: Europe/Rome)
  *   CUMPA_URL_PUBBLICO indirizzo per i telefoni dei clienti, usato nei QR dei biglietti
+ *   CUMPA_PROXY  "1" se davanti c'è un proxy o un tunnel fidato: l'indirizzo dei clienti si legge dalle sue intestazioni
+ *   CUMPA_SATISPAY file del collegamento a Satispay, creato da "npm run satispay" (predefinito: ./satispay.json)
  *   CUMPA_CARTELLA_PROVA dove la stampante "prova" salva i fogli (predefinita: ./stampe-prova)
  */
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { relative } from 'node:path';
@@ -18,6 +21,7 @@ import { contaUtenti } from '@cumpa/core';
 import { apriDatabase, migra } from '@cumpa/core/node';
 import { creaApp } from './app.ts';
 import { avviaStampa } from './stampa.ts';
+import { creaSatispay, type Satispay } from './satispay.ts';
 
 const percorsoDb = process.env.CUMPA_DB ?? 'cumpa.db';
 const porta = Number(process.env.PORT ?? 8787);
@@ -33,7 +37,28 @@ if ((await contaUtenti(db)) === 0) {
   console.log(`\nPrimo avvio: apri l'interfaccia e usa questo codice per creare l'amministratore: ${codiceSetup}\n`);
 }
 
-const app = creaApp({ db, codiceSetup, urlPubblico: process.env.CUMPA_URL_PUBBLICO?.replace(/\/$/, '') });
+let satispay: Satispay | undefined;
+const fileSatispay = process.env.CUMPA_SATISPAY ?? 'satispay.json';
+if (existsSync(fileSatispay)) {
+  try {
+    satispay = await creaSatispay(JSON.parse(readFileSync(fileSatispay, 'utf8')));
+    console.log(`Satispay collegato${satispay.staging ? ' (ambiente di prova)' : ''}`);
+  } catch (e) {
+    console.error(`Satispay non collegato: ${fileSatispay} non è valido (${(e as Error).message})`);
+  }
+}
+
+// Le intestazioni si possono falsificare: si leggono solo se un proxy fidato le riscrive
+const dietroProxy = process.env.CUMPA_PROXY === '1';
+const app = creaApp({
+  db,
+  codiceSetup,
+  satispay,
+  urlPubblico: process.env.CUMPA_URL_PUBBLICO?.replace(/\/$/, ''),
+  ipCliente: (c) =>
+    (dietroProxy && (c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim())) ||
+    getConnInfo(c).remote.address,
+});
 
 if (existsSync(cartellaStatica)) {
   const radice = relative(process.cwd(), cartellaStatica) || '.';

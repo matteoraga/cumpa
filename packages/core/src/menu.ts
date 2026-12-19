@@ -28,7 +28,13 @@ export interface Evento {
   nome: string;
   data: string;
   attivo: boolean;
+  /** I clienti possono ordinare dal telefono (/ordina) e pagare alla cassa */
+  ordiniTelefono: boolean;
+  /** Dove si pagano: alla cassa col codice, o solo online prima che l'ordine valga */
+  telefonoPagamento: PagamentoTelefono;
 }
+
+export type PagamentoTelefono = 'cassa' | 'online';
 
 export const COLORI = ['gray', 'red', 'orange', 'yellow', 'green', 'teal', 'cyan', 'blue', 'purple', 'pink'] as const;
 export type Colore = (typeof COLORI)[number];
@@ -49,16 +55,31 @@ function prezzo(valore: unknown): number {
 
 // ── Eventi ──────────────────────────────────────────────────────────────
 
+interface RigaEvento {
+  id: string;
+  nome: string;
+  data: string;
+  attivo: number;
+  ordini_telefono: number;
+  telefono_pagamento: PagamentoTelefono;
+}
+const evento = (r: RigaEvento): Evento => ({
+  id: r.id,
+  nome: r.nome,
+  data: r.data,
+  attivo: r.attivo === 1,
+  ordiniTelefono: r.ordini_telefono === 1,
+  telefonoPagamento: r.telefono_pagamento,
+});
+
 export async function eventoAttivo(db: Db): Promise<Evento | null> {
-  const r = await db.get<{ id: string; nome: string; data: string }>('SELECT id, nome, data FROM eventi WHERE attivo = 1');
-  return r ? { ...r, attivo: true } : null;
+  const r = await db.get<RigaEvento>('SELECT id, nome, data, attivo, ordini_telefono, telefono_pagamento FROM eventi WHERE attivo = 1');
+  return r ? evento(r) : null;
 }
 
 export async function elencoEventi(db: Db): Promise<Evento[]> {
-  const righe = await db.all<{ id: string; nome: string; data: string; attivo: number }>(
-    'SELECT id, nome, data, attivo FROM eventi ORDER BY data DESC',
-  );
-  return righe.map((r) => ({ ...r, attivo: r.attivo === 1 }));
+  const righe = await db.all<RigaEvento>('SELECT id, nome, data, attivo, ordini_telefono, telefono_pagamento FROM eventi ORDER BY data DESC');
+  return righe.map(evento);
 }
 
 export async function creaEvento(db: Db, dati: { nome: unknown; data: unknown }): Promise<Evento> {
@@ -67,7 +88,7 @@ export async function creaEvento(db: Db, dati: { nome: unknown; data: unknown })
   if (!data) throw richiesta('data_non_valida', 'Data nel formato AAAA-MM-GG');
   const id = crypto.randomUUID();
   await db.run('INSERT INTO eventi (id, nome, data) VALUES (?, ?, ?)', [id, nome, data]);
-  return { id, nome, data, attivo: false };
+  return { id, nome, data, attivo: false, ordiniTelefono: false, telefonoPagamento: 'cassa' };
 }
 
 /** Attiva un evento e disattiva l'eventuale altro, nella stessa transazione. */
@@ -84,6 +105,20 @@ export async function attivaEvento(db: Db, id: string): Promise<void> {
 export async function disattivaEvento(db: Db, id: string): Promise<void> {
   const r = await db.run('UPDATE eventi SET attivo = 0 WHERE id = ? AND attivo = 1', [id]);
   if (r.changes === 0) throw nonTrovato('evento_non_attivo', 'Evento inesistente o già chiuso');
+}
+
+/** Apre o chiude gli ordini dal telefono per un evento. */
+export async function impostaOrdiniTelefono(db: Db, id: string, aperti: unknown): Promise<void> {
+  if (typeof aperti !== 'boolean') throw richiesta('valore_non_valido');
+  const r = await db.run('UPDATE eventi SET ordini_telefono = ? WHERE id = ?', [aperti ? 1 : 0, id]);
+  if (r.changes === 0) throw nonTrovato('evento_non_trovato');
+}
+
+/** Sceglie dove si pagano gli ordini dal telefono di un evento. */
+export async function impostaPagamentoTelefono(db: Db, id: string, modo: unknown): Promise<void> {
+  if (modo !== 'cassa' && modo !== 'online') throw richiesta('valore_non_valido');
+  const r = await db.run('UPDATE eventi SET telefono_pagamento = ? WHERE id = ?', [modo, id]);
+  if (r.changes === 0) throw nonTrovato('evento_non_trovato');
 }
 
 // ── Categorie e prodotti ────────────────────────────────────────────────
@@ -244,5 +279,28 @@ export async function menuCassa(db: Db, utente: Utente | null): Promise<MenuCass
     categorie: categorie
       .filter((c) => !consentite || consentite.includes(c.id))
       .map((c) => ({ ...c, prodotti: prodotti.filter((p) => p.categoriaId === c.id) })),
+  };
+}
+
+export interface MenuPubblico {
+  evento: string | null;
+  /** false: evento chiuso o ordini dal telefono spenti. Il menu si vede lo stesso. */
+  aperto: boolean;
+  pagamento: PagamentoTelefono;
+  categorie: { nome: string; prodotti: { id: string; nome: string; prezzoCent: number; esaurito: boolean }[] }[];
+}
+
+/** Il menu per il telefono del cliente: solo nomi e prezzi di ciò che è in vendita. */
+export async function menuPubblico(db: Db): Promise<MenuPubblico> {
+  const evento = await eventoAttivo(db);
+  if (!evento) return { evento: null, aperto: false, pagamento: 'cassa', categorie: [] };
+  const menu = await menuCassa(db, null);
+  return {
+    evento: evento.nome,
+    aperto: evento.ordiniTelefono,
+    pagamento: evento.telefonoPagamento,
+    categorie: menu.categorie
+      .filter((c) => c.prodotti.length > 0)
+      .map((c) => ({ nome: c.nome, prodotti: c.prodotti.map((p) => ({ id: p.id, nome: p.nome, prezzoCent: p.prezzoCent, esaurito: p.esaurito })) })),
   };
 }

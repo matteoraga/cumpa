@@ -22,6 +22,7 @@ export function Biglietto({ token }: { token: string }) {
   const [errore, setErrore] = useState<string | null>(null);
   const [suono, setSuono] = useState(false);
   const [acceso, setAcceso] = useState(false);
+  const [pagando, setPagando] = useState(false);
   const statoPrima = useRef<string | null>(null);
 
   const ricarica = useCallback(async () => {
@@ -38,6 +39,18 @@ export function Biglietto({ token }: { token: string }) {
       setErrore(e instanceof ErroreApi && e.status === 404 ? 'Biglietto non trovato: controlla il link.' : 'Connessione assente, riprovo…');
     }
   }, [token]);
+
+  // Satispay apre la sua pagina (sul telefono, la sua app) e poi riporta qui
+  const paga = async () => {
+    setPagando(true);
+    try {
+      location.assign((await api.pagaSatispay(token)).url);
+    } catch (e) {
+      setErrore((e as Error).message);
+      setPagando(false);
+      await ricarica();
+    }
+  };
 
   useEffect(() => {
     void ricarica();
@@ -69,11 +82,24 @@ export function Biglietto({ token }: { token: string }) {
           <Card padding={6}>
             <VStack gap={3} hAlign="center">
               <Badge variant="warning" label="Da pagare" />
-              <Text>Mostra questo codice alla cassa</Text>
-              <Heading level={1} type="display-1">
-                {b.codice}
-              </Heading>
+              {b.codice ? (
+                <>
+                  <Text>Mostra questo codice alla cassa</Text>
+                  <Heading level={1} type="display-1">
+                    {b.codice}
+                  </Heading>
+                </>
+              ) : (
+                <Text>Paga per confermare l'ordine: va in cucina appena il pagamento arriva.</Text>
+              )}
               <Heading level={2}>{euro(b.totaleCent)}</Heading>
+              {b.satispay && (
+                <VStack gap={1} width="100%" hAlign="center">
+                  {b.codice && <Text color="secondary">oppure, senza fare la fila</Text>}
+                  <Button label="Paga con Satispay" variant="primary" size="lg" width="100%" isLoading={pagando} onClick={paga} />
+                </VStack>
+              )}
+              {b.soloOnline && !b.satispay && <Banner status="error" title="Il pagamento online non è disponibile" description="Ordina alla cassa." />}
               {b.scadeAt && <Text color="secondary">L'ordine scade tra {minutiMancanti(b.scadeAt)} minuti se non lo paghi.</Text>}
             </VStack>
           </Card>

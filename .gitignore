@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.db
 *.db-*
+satispay*.json
 .env
 .env.*
 !.env.example

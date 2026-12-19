@@ -14,6 +14,7 @@ import { Switch } from '@astryxdesign/core/Switch';
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList';
 import { Grid } from '@astryxdesign/core/Grid';
 import { Card } from '@astryxdesign/core/Card';
+import { Qr } from './Qr.tsx';
 import {
   api,
   centesimi,
@@ -61,7 +62,7 @@ function useAzione(ricarica: () => Promise<void>) {
 }
 
 /** Pannello di gestione: eventi, menu, utenti, report. Solo per l'amministratore. */
-export function Gestione({ onCambioEvento }: { onCambioEvento: () => void }) {
+export function Gestione({ onCambioEvento, urlPubblico, haSatispay }: { onCambioEvento: () => void; urlPubblico: string; haSatispay: boolean }) {
   const [sezione, setSezione] = useState<Sezione>('eventi');
   return (
     <VStack gap={4} padding={4}>
@@ -72,7 +73,7 @@ export function Gestione({ onCambioEvento }: { onCambioEvento: () => void }) {
         <Tab value="utenti" label="Utenti" />
         <Tab value="report" label="Incassi" />
       </TabList>
-      {sezione === 'eventi' && <Eventi onCambioEvento={onCambioEvento} />}
+      {sezione === 'eventi' && <Eventi onCambioEvento={onCambioEvento} urlPubblico={urlPubblico} haSatispay={haSatispay} />}
       {sezione === 'menu' && <Menu />}
       {sezione === 'stampanti' && <Stampanti />}
       {sezione === 'utenti' && <Utenti />}
@@ -83,9 +84,11 @@ export function Gestione({ onCambioEvento }: { onCambioEvento: () => void }) {
 
 // ── Eventi ──────────────────────────────────────────────────────────────
 
-function Eventi({ onCambioEvento }: { onCambioEvento: () => void }) {
+function Eventi({ onCambioEvento, urlPubblico, haSatispay }: { onCambioEvento: () => void; urlPubblico: string; haSatispay: boolean }) {
   const [eventi, setEventi] = useState<Evento[]>([]);
   const [nuovo, setNuovo] = useState(false);
+  const [qr, setQr] = useState(false);
+  const [tavolo, setTavolo] = useState('');
   const ricarica = useCallback(async () => setEventi(await api.eventi()), []);
   const { esegui, banner } = useAzione(ricarica);
   useEffect(() => {
@@ -109,11 +112,39 @@ function Eventi({ onCambioEvento }: { onCambioEvento: () => void }) {
         idKey="id"
         columns={[
           { key: 'nome', header: 'Evento', width: proportional(2) },
-          { key: 'data', header: 'Data', renderCell: (e: Evento) => dataLeggibile(e.data) },
+          { key: 'data', header: 'Data', width: pixel(170), renderCell: (e: Evento) => dataLeggibile(e.data) },
           {
             key: 'attivo',
             header: 'Stato',
             renderCell: (e: Evento) => (e.attivo ? <Badge variant="success" label="Attivo" /> : <Text color="secondary">Chiuso</Text>),
+          },
+          {
+            key: 'telefono',
+            header: 'Ordini dal telefono',
+            width: pixel(360),
+            renderCell: (e: Evento) =>
+              e.attivo ? (
+                <HStack gap={3} vAlign="center">
+                  <Selector
+                    label={`Ordini dal telefono per ${e.nome}`}
+                    isLabelHidden
+                    size="sm"
+                    width={190}
+                    options={[
+                      { value: 'chiusi', label: 'Chiusi' },
+                      { value: 'cassa', label: 'Paga alla cassa' },
+                      { value: 'online', label: 'Solo Satispay', disabled: !haSatispay, description: haSatispay ? undefined : 'Satispay non è collegato' },
+                    ]}
+                    value={!e.ordiniTelefono ? 'chiusi' : (e.telefonoPagamento ?? 'cassa')}
+                    onChange={(v) =>
+                      v && cambia(() => api.telefono(e.id, v === 'chiusi' ? { ordiniTelefono: false } : { ordiniTelefono: true, telefonoPagamento: v as 'cassa' | 'online' }))
+                    }
+                  />
+                  {e.ordiniTelefono && <Button label="QR per ordinare" size="sm" onClick={() => setQr(true)} />}
+                </HStack>
+              ) : (
+                <Text color="secondary">—</Text>
+              ),
           },
           {
             key: 'azioni',
@@ -134,6 +165,29 @@ function Eventi({ onCambioEvento }: { onCambioEvento: () => void }) {
         ]}
       />
       {eventi.length === 0 && <Text color="secondary">Nessun evento: creane uno per iniziare a vendere.</Text>}
+      <Dialog isOpen={qr} onOpenChange={setQr} width={400} padding={6}>
+        <VStack gap={3} hAlign="center">
+          <Heading level={2}>QR per ordinare</Heading>
+          <Text color="secondary">Stampalo e mettilo all'ingresso o sui tavoli: il cliente sceglie dal telefono e paga come hai scelto per l'evento.</Text>
+          <Qr testo={indirizzoOrdina(urlPubblico, tavolo)} etichetta="QR della pagina per ordinare" />
+          <Text>{indirizzoOrdina(urlPubblico, tavolo)}</Text>
+          <TextInput
+            label="Tavolo"
+            description="Per un QR diverso su ogni tavolo: la cassa vede da dove arriva l'ordine."
+            value={tavolo}
+            onChange={(v) => setTavolo(v.slice(0, 20))}
+            isOptional
+          />
+          {RETE_LOCALE.test(urlPubblico) && (
+            <Banner
+              status="warning"
+              title="Indirizzo della rete locale"
+              description="Funziona solo per chi è collegato al Wi-Fi della festa. Per i telefoni con internet serve un indirizzo pubblico (CUMPA_URL_PUBBLICO)."
+            />
+          )}
+          <Button label="Chiudi" variant="primary" width="100%" onClick={() => setQr(false)} />
+        </VStack>
+      </Dialog>
       <FinestraEvento
         isOpen={nuovo}
         onClose={() => setNuovo(false)}
@@ -148,6 +202,9 @@ function Eventi({ onCambioEvento }: { onCambioEvento: () => void }) {
     </VStack>
   );
 }
+
+const RETE_LOCALE = /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+const indirizzoOrdina = (base: string, tavolo: string) => `${base}/ordina${tavolo.trim() ? `?tavolo=${encodeURIComponent(tavolo.trim())}` : ''}`;
 
 function FinestraEvento(props: { isOpen: boolean; onClose: () => void; onSalva: (nome: string, data: string, attiva: boolean) => void }) {
   const [nome, setNome] = useState('');

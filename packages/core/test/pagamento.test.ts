@@ -51,7 +51,7 @@ const prenota = () =>
 
 test('un ordine da pagare non ha numero, non va in cucina, non stampa, non conta negli incassi', async () => {
   const p = await prenota();
-  assert.match(p.codice, /^[A-Z0-9]{5}$/);
+  assert.match(p.codice!, /^[A-Z0-9]{5}$/);
   assert.equal(p.totaleCent, 1850);
   assert.equal((await codaCucina(db)).length, 0);
   assert.equal((await prossimeStampe(db, { fusoOrario: 'Europe/Rome' })).length, 0);
@@ -76,7 +76,7 @@ test("all'incasso prende il numero dopo quelli della cassa, va in cucina e in st
 test('si cerca per codice, anche scritto in minuscolo', async () => {
   const p = await prenota();
   await prenota();
-  const trovati = await ordiniDaPagare(db, p.codice.toLowerCase());
+  const trovati = await ordiniDaPagare(db, p.codice!.toLowerCase());
   assert.deepEqual(trovati.map((o) => o.id), [p.id]);
   assert.deepEqual(await ordiniDaPagare(db, 'ZZZZZ'), []);
 });

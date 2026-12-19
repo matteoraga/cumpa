@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "node --watch src/node.ts",
     "start": "node src/node.ts",
-    "seed": "node src/demo.ts"
+    "seed": "node src/demo.ts",
+    "satispay": "node src/satispay-attiva.ts"
   },
   "dependencies": {
     "@cumpa/core": "*",

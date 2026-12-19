@@ -20,6 +20,8 @@ export interface Biglietto {
   numero: number | null;
   /** Solo finché è da pagare: il codice da dire alla cassa */
   codice: string | null;
+  /** Da pagare solo online: la cassa non lo incassa */
+  soloOnline: boolean;
   stato: StatoBiglietto;
   totaleCent: number;
   scadeAt: string | null;
@@ -77,6 +79,7 @@ export async function biglietto(db: Db, token: string): Promise<Biglietto> {
     evento: o.evento,
     numero: o.numero,
     codice: stato === 'da_pagare' ? o.codice : null,
+    soloOnline: stato === 'da_pagare' && o.codice === null,
     stato,
     totaleCent: o.totale_cent,
     scadeAt: stato === 'da_pagare' ? o.scade_at : null,

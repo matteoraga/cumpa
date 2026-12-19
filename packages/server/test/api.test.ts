@@ -171,3 +171,45 @@ test('biglietto e tabellone si aprono senza login e non rivelano altro', async (
   assert.equal((await chiama('/api/biglietto/AAAAAAAAAAAAAAAAAAAAAA')).status, 404);
   assert.equal((await chiama('/api/tabellone')).status, 200);
 });
+
+test('ordine dal telefono: senza login, solo se acceso, e la cassa lo incassa', async () => {
+  await preparaFesta();
+  await creaUtente(db, { username: 'admin', password: 'password-admin', ruolo: 'admin' });
+  const righe = [{ prodottoId: birra, quantita: 2 }];
+  assert.equal((await (await chiama('/api/pubblico/menu')).json()).aperto, false);
+  assert.equal((await chiama('/api/pubblico/ordini', { corpo: { righe } })).status, 403);
+
+  const evento = (await (await chiama('/api/stato')).json()).evento.id;
+  const cassa = await accedi('cassa', 'password-cassa');
+  assert.equal((await chiama(`/api/eventi/${evento}`, { metodo: 'PATCH', corpo: { ordiniTelefono: true }, cookie: cassa })).status, 403);
+  const admin = await accedi('admin', 'password-admin');
+  assert.equal((await chiama(`/api/eventi/${evento}`, { metodo: 'PATCH', corpo: { ordiniTelefono: true }, cookie: admin })).status, 204);
+
+  const menu = await (await chiama('/api/pubblico/menu')).json();
+  assert.equal(menu.aperto, true);
+  assert.deepEqual(menu.categorie[0].prodotti[0], { id: birra, nome: 'Birra', prezzoCent: 450, esaurito: false });
+
+  const r = await chiama('/api/pubblico/ordini', { corpo: { righe, nome: 'Giulia' } });
+  assert.equal(r.status, 201);
+  const ordine = await r.json();
+  assert.deepEqual(Object.keys(ordine).sort(), ['codice', 'scadeAt', 'token', 'totaleCent']);
+  assert.equal(ordine.totaleCent, 900);
+  assert.equal((await (await chiama(`/api/biglietto/${ordine.token}`)).json()).stato, 'da_pagare');
+
+  const [attesa] = await (await chiama(`/api/ordini/da-pagare?codice=${ordine.codice}`, { cookie: cassa })).json();
+  const incasso = await chiama(`/api/ordini/${attesa.id}/incassa`, { corpo: { metodo: 'contanti' }, cookie: cassa });
+  assert.equal((await incasso.json()).numero, 1);
+  assert.equal((await (await chiama(`/api/biglietto/${ordine.token}`)).json()).numero, 1);
+});
+
+test('ordine dal telefono: un indirizzo non può mandarne a raffica', async () => {
+  await preparaFesta();
+  await db.run('UPDATE eventi SET ordini_telefono = 1');
+  let ip = '10.0.0.7';
+  app = creaApp({ db, ipCliente: () => ip });
+  const corpo = { righe: [{ prodottoId: birra, quantita: 1 }] };
+  for (let i = 0; i < 6; i++) assert.equal((await chiama('/api/pubblico/ordini', { corpo })).status, 201);
+  assert.equal((await chiama('/api/pubblico/ordini', { corpo })).status, 429);
+  ip = '10.0.0.8';
+  assert.equal((await chiama('/api/pubblico/ordini', { corpo })).status, 201);
+});

@@ -37,6 +37,33 @@ Con l'utente amministratore trovi la scheda **Gestione**: eventi, menu, stampant
 
 Un ordine può nascere "da pagare" (dal telefono del cliente o da un cameriere): ha un codice di 5 caratteri, non ha ancora numero di ritiro, non va in cucina e non stampa. Alla cassa compare in **Da incassare** o si cerca per codice; all'incasso prende il numero e parte la comanda. Se nessuno lo paga entro 15 minuti scade.
 
+## Ordine dal telefono
+
+Il cliente inquadra un QR, sceglie dal menu sul proprio telefono (`/ordina`) e riceve subito il biglietto con il codice da dire alla cassa, dove paga. Non serve nessuna app e nessuna registrazione.
+
+Si accende evento per evento, dalla scheda **Gestione → Eventi**: di default è spento. Lì si trova anche il **QR per ordinare** da stampare; indicando un tavolo si ottiene un QR diverso per ogni tavolo (`/ordina?tavolo=12`) e la cassa vede da dove arriva l'ordine.
+
+Per ogni evento si sceglie come si paga:
+
+- **Paga alla cassa**: il cliente riceve un codice e paga alla cassa. Se Satispay è collegato può anche pagare subito dal telefono e saltare la fila.
+- **Solo Satispay**: niente contanti. L'ordine non ha codice, la cassa non lo vede e va in cucina solo dopo il pagamento. È la protezione più forte contro gli ordini finti, ma alla festa serve internet.
+
+Per evitare scherzi e abusi: al massimo 30 pezzi per ordine, 6 ordini ogni 10 minuti per telefono e 60 ordini in attesa di pagamento in tutto. Un ordine non pagato non arriva mai in cucina e scade da solo. Se il server sta dietro un proxy o un tunnel fidato, imposta `CUMPA_PROXY=1` perché il limite per telefono legga l'indirizzo vero del cliente.
+
+## Satispay
+
+Serve un account Satispay Business. Si collega una volta sola, dal computer dove gira il server:
+
+```bash
+npm run satispay --workspace @cumpa/server
+```
+
+Il comando chiede il codice di attivazione (dashboard.satispay.com → il negozio → "Genera codice di attivazione"), crea le chiavi e salva il collegamento in `satispay.json` (o dove dice `CUMPA_SATISPAY`). Quel file contiene la chiave privata: va tenuto segreto, e `.gitignore` lo esclude già. Con `--prova` si usa l'ambiente di prova di Satispay. Dopo il riavvio compare "Solo Satispay" in **Gestione → Eventi**.
+
+Come funziona: il cliente tocca **Paga con Satispay** sul biglietto, paga nell'app e torna al biglietto. Un ordine diventa pagato solo quando il server ha chiesto a Satispay stato e importo del pagamento; l'avviso di Satispay e il ritorno del cliente servono solo a far partire quel controllo. Annullare dalla cassa un ordine pagato con Satispay rimborsa il cliente; se il rimborso non riesce la cassa viene avvisata.
+
+Con `CUMPA_URL_PUBBLICO` impostato Satispay avvisa il server appena il pagamento è fatto. Senza, l'ordine si conferma quando il cliente riapre il biglietto.
+
 ## Biglietto digitale e tabellone
 
 Ogni ordine ha un link privato (`/b/<codice casuale>`) che il cliente apre sul telefono: vede il numero, cosa ha ordinato e lo stato in diretta. Quando la cucina finisce, la pagina diventa verde e il telefono vibra (e suona, se il cliente l'ha attivato). Chi ordina dal telefono vede lì anche il codice da dire alla cassa, finché non paga.
@@ -65,7 +92,7 @@ npm run typecheck
 
 ## Sicurezza
 
-- I pagamenti digitali saranno accettati solo dopo la verifica presso il gateway (importo e stato): finché un adattatore non esiste, la cassa accetta solo contanti.
+- I pagamenti digitali valgono solo dopo la verifica presso il gateway (importo e stato). Oggi c'è Satispay per gli ordini dal telefono; alla cassa si incassa in contanti.
 - Password con PBKDF2-SHA256, sessioni con token salvato solo come hash, cookie `HttpOnly` e `SameSite=Strict`, protezione CSRF, limite ai tentativi di login.
 
 ## Licenza

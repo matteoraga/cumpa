@@ -15,7 +15,10 @@ export type Evento = {
   id: string;
   nome: string;
   data: string;
-  attivo?: boolean;};
+  attivo?: boolean;
+  ordiniTelefono?: boolean;
+  telefonoPagamento?: 'cassa' | 'online';
+};
 export type ProdottoGestione = Prodotto & {
   categoriaId: string;
   attivo: boolean;};
@@ -49,6 +52,7 @@ export type Stato = {
   evento: Evento | null;
   utente: Utente | null;
   urlPubblico: string | null;
+  pagamentiOnline: string[];
 };
 export type Prodotto = {
   id: string;
@@ -86,12 +90,22 @@ export type Biglietto = {
   evento: string;
   numero: number | null;
   codice: string | null;
+  /** Da pagare solo online: niente codice per la cassa */
+  soloOnline: boolean;
+  /** Si può pagare adesso con Satispay */
+  satispay: boolean;
   stato: 'da_pagare' | 'in_preparazione' | 'pronto' | 'consegnato' | 'annullato' | 'scaduto';
   totaleCent: number;
   scadeAt: string | null;
   pezziPronti: number;
   pezziTotali: number;
   righe: { nome: string; quantita: number }[];
+};
+export type MenuPubblico = {
+  evento: string | null;
+  aperto: boolean;
+  pagamento: 'cassa' | 'online';
+  categorie: { nome: string; prodotti: { id: string; nome: string; prezzoCent: number; esaurito: boolean }[] }[];
 };
 export type Tabellone = { evento: string | null; inPreparazione: number[]; pronti: number[] };
 export type PezzoCucina = {
@@ -130,6 +144,10 @@ export const api = {
   stato: () => chiama<Stato>('/stato'),
   biglietto: (token: string) => chiama<Biglietto>(`/biglietto/${encodeURIComponent(token)}`),
   tabellone: () => chiama<Tabellone>('/tabellone'),
+  menuPubblico: () => chiama<MenuPubblico>('/pubblico/menu'),
+  ordinaDaTelefono: (dati: { righe: { prodottoId: string; quantita: number }[]; nome?: string; tavolo?: string }) =>
+    chiama<{ token: string; codice: string | null; totaleCent: number; scadeAt: string }>('/pubblico/ordini', 'POST', dati),
+  pagaSatispay: (token: string) => chiama<{ url: string }>(`/pubblico/biglietto/${encodeURIComponent(token)}/satispay`, 'POST'),
   setup: (codice: string, username: string, password: string) => chiama<{ utente: Utente }>('/setup', 'POST', { codice, username, password }),
   login: (username: string, password: string) => chiama<{ utente: Utente }>('/login', 'POST', { username, password }),
   logout: () => chiama<void>('/logout', 'POST'),
@@ -147,6 +165,7 @@ export const api = {
   eventi: () => chiama<Evento[]>('/eventi'),
   creaEvento: (nome: string, data: string) => chiama<Evento>('/eventi', 'POST', { nome, data }),
   attivaEvento: (id: string) => chiama<void>(`/eventi/${id}/attiva`, 'POST'),
+  telefono: (id: string, dati: { ordiniTelefono: boolean; telefonoPagamento?: 'cassa' | 'online' }) => chiama<void>(`/eventi/${id}`, 'PATCH', dati),
   disattivaEvento: (id: string) => chiama<void>(`/eventi/${id}/disattiva`, 'POST'),
   report: (id: string) => chiama<Report>(`/eventi/${id}/report`),
   menuCompleto: () => chiama<{ categorie: CategoriaGestione[] }>('/gestione/menu'),
