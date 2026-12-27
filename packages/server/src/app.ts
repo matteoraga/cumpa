@@ -55,6 +55,7 @@ import {
   conflitto,
   menuPubblico,
   ordinaDaTelefono,
+  ancoraDaPagare,
   login,
   logout,
   menuCassa,
@@ -69,6 +70,11 @@ import {
 import type { Satispay } from './satispay.ts';
 
 const COOKIE = 'cumpa_sessione';
+/** Riconosce il telefono che ordina, solo per i limiti: un codice casuale, nessun dato personale */
+const COOKIE_TELEFONO = 'cumpa_telefono';
+/** Ordini non ancora pagati ammessi per telefono e per indirizzo di rete */
+const MAX_PER_TELEFONO = 6;
+const MAX_PER_RETE = 40;
 
 export interface OpzioniApp {
   db: Db;
@@ -109,12 +115,50 @@ function limitatore(massimo: number, minuti: number, messaggio: string) {
   };
 }
 
+/**
+ * Limita gli ordini in attesa di pagamento per chiave (telefono o rete).
+ * Contano solo quelli non pagati: chi paga libera il posto. Così tutti i
+ * clienti dietro lo stesso Wi-Fi, che al server mostrano un indirizzo solo,
+ * possono ordinare, mentre chi manda ordini finti si ferma presto.
+ */
+function limiteInAttesa(db: Db) {
+  // Ogni posto è un ordine; id null finché la creazione è in corso, così
+  // anche le richieste contemporanee si contano
+  type Posto = { id: string | null };
+  const posti = new Map<string, Posto[]>();
+  const pulisci = async (chiave: string) => {
+    const letti = new Set((posti.get(chiave) ?? []).flatMap((p) => p.id ?? []));
+    const attesa = await ancoraDaPagare(db, [...letti]);
+    // Si riparte dall'elenco di adesso: durante la lettura può essersi aggiunto un
+    // ordine che non abbiamo controllato, e quello resta
+    const rimasti = (posti.get(chiave) ?? []).filter((p) => p.id === null || !letti.has(p.id) || attesa.has(p.id));
+    if (rimasti.length) posti.set(chiave, rimasti);
+    else posti.delete(chiave);
+  };
+  return async <T extends { id: string }>(limiti: { chiave: string; massimo: number; messaggio: string }[], crea: () => Promise<T>): Promise<T> => {
+    if (posti.size > 5000) for (const k of [...posti.keys()]) await pulisci(k);
+    for (const l of limiti) await pulisci(l.chiave);
+    // Da qui alla prenotazione dei posti non ci sono attese: nessuno si infila in mezzo
+    for (const l of limiti) if ((posti.get(l.chiave)?.length ?? 0) >= l.massimo) throw new ErroreCumpa(429, 'troppi_ordini', l.messaggio);
+    const posto: Posto = { id: null };
+    for (const l of limiti) posti.set(l.chiave, [...(posti.get(l.chiave) ?? []), posto]);
+    try {
+      const ordine = await crea();
+      posto.id = ordine.id;
+      return ordine;
+    } catch (e) {
+      // Ordine rifiutato (esaurito, vuoto…): non occupa il posto
+      for (const l of limiti) posti.set(l.chiave, (posti.get(l.chiave) ?? []).filter((p) => p !== posto));
+      throw e;
+    }
+  };
+}
+
 export function creaApp({ db, codiceSetup, urlPubblico, ipCliente, satispay }: OpzioniApp) {
   const app = new Hono<Env>();
   // Login: 10 ogni 15 minuti per nome utente
   const controllaLogin = limitatore(10, 15, 'Troppi tentativi: riprova tra qualche minuto');
-  // Ordini dal telefono: 6 ogni 10 minuti per indirizzo
-  const controllaOrdini = limitatore(6, 10, 'Hai fatto troppi ordini: aspetta qualche minuto o ordina alla cassa');
+  const conLimite = limiteInAttesa(db);
 
   // Apertura di un pagamento: 10 ogni 10 minuti per biglietto
   const controllaPagamenti = limitatore(10, 10, 'Troppi tentativi di pagamento: aspetta qualche minuto');
@@ -264,8 +308,22 @@ export function creaApp({ db, codiceSetup, urlPubblico, ipCliente, satispay }: O
   app.post('/api/pubblico/ordini', async (c) => {
     const dati = await leggiJson(c);
     const ip = ipCliente?.(c);
-    if (ip) controllaOrdini(ip);
-    const o = await ordinaDaTelefono(db, { righe: dati.righe, nome: dati.nome, tavolo: dati.tavolo, note: dati.note }, { onlineDisponibile: Boolean(satispay) });
+    const noto = getCookie(c, COOKIE_TELEFONO);
+    const telefono = noto && /^[0-9a-f-]{36}$/.test(noto) ? noto : crypto.randomUUID();
+    const o = await conLimite(
+      [
+        { chiave: `telefono:${telefono}`, massimo: MAX_PER_TELEFONO, messaggio: 'Hai già diversi ordini da pagare: paga quelli, oppure ordina alla cassa' },
+        ...(ip ? [{ chiave: `rete:${ip}`, massimo: MAX_PER_RETE, messaggio: 'Da questa rete ci sono troppi ordini da pagare: riprova tra qualche minuto o ordina alla cassa' }] : []),
+      ],
+      () => ordinaDaTelefono(db, { righe: dati.righe, nome: dati.nome, tavolo: dati.tavolo, note: dati.note }, { onlineDisponibile: Boolean(satispay) }),
+    );
+    setCookie(c, COOKIE_TELEFONO, telefono, {
+      httpOnly: true,
+      sameSite: 'Strict',
+      secure: new URL(c.req.url).protocol === 'https:',
+      path: '/api/pubblico',
+      maxAge: 24 * 3600,
+    });
     // L'id interno non serve al cliente: gli basta la chiave del biglietto
     return c.json({ token: o.token, codice: o.codice, totaleCent: o.totaleCent, scadeAt: o.scadeAt }, 201);
   });

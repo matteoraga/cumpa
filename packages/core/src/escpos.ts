@@ -91,6 +91,8 @@ export interface DatiComanda {
   data: string;
   ora: string;
   numero: number;
+  /** Tavolo indicato con l'ordine, se c'è: in grande, per chi porta i piatti */
+  tavolo: string | null;
   /** Nome della stampante, stampato in grande se l'ordine esce su più fogli */
   destinazione: string;
   indice: number;
@@ -113,7 +115,14 @@ export function comanda(d: DatiComanda, colonne: number): Uint8Array {
     if (d.fogli > 1) f.grassetto(true).riga(`(${d.indice} di ${d.fogli})`).grassetto(false);
     if (d.ristampa) f.riga('RISTAMPA');
   }
-  f.separatore().sinistra().grassetto(true).colonna(`Ordine n. ${d.numero}`, d.ora).grassetto(false).separatore();
+  f.separatore().sinistra().grassetto(true).colonna(`Ordine n. ${d.numero}`, d.ora).grassetto(false);
+  if (d.tavolo) {
+    // Largo il doppio se ci sta, altrimenti solo più alto: il nome non va tagliato
+    const intero = `TAVOLO ${d.tavolo}`;
+    const testo = intero.length <= colonne ? intero : d.tavolo;
+    f.centro().grandezza(testo.length <= Math.floor(colonne / 2) ? 3 : 2).riga(testo).grandezza(1).sinistra();
+  }
+  f.separatore();
   for (const r of d.righe) f.colonna(`${r.quantita} x ${r.nome}`, importo(r.importoCent));
   f.separatore().grassetto(true).colonna('TOTALE EUR', importo(d.totaleCent)).grassetto(false);
   f.riga(`Pagamento: ${NOMI_METODI[d.metodo] ?? d.metodo}`).separatore();

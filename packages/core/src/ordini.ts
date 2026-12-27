@@ -271,6 +271,17 @@ export async function ordinaDaTelefono(
   return prenotaOrdine(db, null, { righe: dati.righe, canale: 'cliente', nome: dati.nome, tavolo: dati.tavolo, note: dati.note, soloOnline });
 }
 
+/** Quali di questi ordini aspettano ancora di essere pagati (né pagati, né annullati, né scaduti). */
+export async function ancoraDaPagare(db: Db, ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const righe = await db.all<{ id: string }>(
+    `SELECT id FROM ordini WHERE id IN (${ids.map(() => '?').join(', ')})
+       AND pagamento = 'da_pagare' AND stato = 'attivo' AND scade_at > ${ORA}`,
+    ids,
+  );
+  return new Set(righe.map((r) => r.id));
+}
+
 /** Annulla gli ordini da pagare scaduti. Si chiama prima di leggerli o incassarli. */
 export async function scadiOrdini(db: Db): Promise<number> {
   const r = await db.run(

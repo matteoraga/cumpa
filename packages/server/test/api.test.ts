@@ -202,14 +202,35 @@ test('ordine dal telefono: senza login, solo se acceso, e la cassa lo incassa', 
   assert.equal((await (await chiama(`/api/biglietto/${ordine.token}`)).json()).numero, 1);
 });
 
-test('ordine dal telefono: un indirizzo non può mandarne a raffica', async () => {
+test('ordine dal telefono: 6 non pagati per telefono, 40 per rete, e chi paga libera il posto', async () => {
   await preparaFesta();
   await db.run('UPDATE eventi SET ordini_telefono = 1');
   let ip = '10.0.0.7';
   app = creaApp({ db, ipCliente: () => ip });
   const corpo = { righe: [{ prodottoId: birra, quantita: 1 }] };
-  for (let i = 0; i < 6; i++) assert.equal((await chiama('/api/pubblico/ordini', { corpo })).status, 201);
-  assert.equal((await chiama('/api/pubblico/ordini', { corpo })).status, 429);
+  const ordina = (cookie?: string, c: unknown = corpo) => chiama('/api/pubblico/ordini', { corpo: c, cookie });
+
+  const primo = await ordina();
+  assert.equal(primo.status, 201);
+  const telefono = primo.headers.get('set-cookie')!.split(';')[0]!;
+  // Un ordine rifiutato non consuma il limite
+  assert.equal((await ordina(telefono, { righe: [] })).status, 400);
+  for (let i = 0; i < 5; i++) assert.equal((await ordina(telefono)).status, 201);
+  assert.equal((await ordina(telefono)).status, 429);
+
+  // Altri telefoni sullo stesso Wi-Fi ordinano lo stesso, fino a 40, anche se arrivano tutti insieme
+  const insieme = await Promise.all(Array.from({ length: 40 }, () => ordina()));
+  assert.equal(insieme.filter((r) => r.status === 201).length, 34);
+  assert.equal((await ordina()).status, 429);
+
+  // La cassa ne incassa uno: si libera un posto per il telefono e per la rete
+  const cassa = await accedi('cassa', 'password-cassa');
+  const { codice } = await primo.json();
+  const [attesa] = await (await chiama(`/api/ordini/da-pagare?codice=${codice}`, { cookie: cassa })).json();
+  assert.equal((await chiama(`/api/ordini/${attesa.id}/incassa`, { corpo: { metodo: 'contanti' }, cookie: cassa })).status, 200);
+  assert.equal((await ordina(telefono)).status, 201);
+  assert.equal((await ordina(telefono)).status, 429);
+
   ip = '10.0.0.8';
-  assert.equal((await chiama('/api/pubblico/ordini', { corpo })).status, 201);
+  assert.equal((await ordina()).status, 201);
 });

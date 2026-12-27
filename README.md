@@ -41,14 +41,14 @@ Un ordine può nascere "da pagare" (dal telefono del cliente o da un cameriere):
 
 Il cliente inquadra un QR, sceglie dal menu sul proprio telefono (`/ordina`) e riceve subito il biglietto con il codice da dire alla cassa, dove paga. Non serve nessuna app e nessuna registrazione.
 
-Si accende evento per evento, dalla scheda **Gestione → Eventi**: di default è spento. Lì si trova anche il **QR per ordinare** da stampare; indicando un tavolo si ottiene un QR diverso per ogni tavolo (`/ordina?tavolo=12`) e la cassa vede da dove arriva l'ordine.
+Si accende evento per evento, dalla scheda **Gestione → Eventi**: di default è spento. Lì si trova anche il **QR per ordinare** da stampare; indicando un tavolo si ottiene un QR diverso per ogni tavolo (`/ordina?tavolo=12`) la cassa vede da dove arriva l'ordine e il tavolo esce in grande sulla comanda.
 
 Per ogni evento si sceglie come si paga:
 
 - **Paga alla cassa**: il cliente riceve un codice e paga alla cassa. Se Satispay è collegato può anche pagare subito dal telefono e saltare la fila.
 - **Solo Satispay**: niente contanti. L'ordine non ha codice, la cassa non lo vede e va in cucina solo dopo il pagamento. È la protezione più forte contro gli ordini finti, ma alla festa serve internet.
 
-Per evitare scherzi e abusi: al massimo 30 pezzi per ordine, 6 ordini ogni 10 minuti per telefono e 60 ordini in attesa di pagamento in tutto. Un ordine non pagato non arriva mai in cucina e scade da solo. Se il server sta dietro un proxy o un tunnel fidato, imposta `CUMPA_PROXY=1` perché il limite per telefono legga l'indirizzo vero del cliente.
+Per evitare scherzi e abusi: al massimo 30 pezzi per ordine, 6 ordini in attesa di pagamento per telefono, 40 per indirizzo di rete e 60 in tutto. Contano solo gli ordini non pagati, quindi i clienti collegati allo stesso Wi-Fi non si bloccano a vicenda. Un ordine non pagato non arriva mai in cucina e scade da solo. Se il server sta dietro un proxy o un tunnel fidato, imposta `CUMPA_PROXY=1` perché il limite per rete legga l'indirizzo vero del cliente.
 
 ## Satispay
 

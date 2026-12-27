@@ -13,6 +13,8 @@ import {
   creaProdotto,
   creaStampante,
   creaUtente,
+  incassaOrdine,
+  prenotaOrdine,
   normalizzaIndirizzo,
   prossimeStampe,
   ristampaOrdine,
@@ -134,4 +136,22 @@ test('accenti italiani in code page 437, euro come EUR', () => {
   assert.deepEqual(codificaTesto('àèéìòù'), [0x85, 0x8a, 0x82, 0x8d, 0x95, 0x97]);
   assert.deepEqual(codificaTesto('5€'), [0x35, 0x45, 0x55, 0x52]);
   assert.equal(testoDaEscpos(Uint8Array.from([0x1b, 0x40, ...codificaTesto('Caffè\n')])), 'Caffè\n');
+});
+
+test('il tavolo esce sulla comanda, intero anche se il nome è lungo; senza tavolo la riga non c’è', async () => {
+  for (const colonne of [24, 32]) {
+    await db.run('DELETE FROM stampe');
+    await db.run('UPDATE stampanti SET predefinita = 0, attiva = 0');
+    await creaStampante(db, { nome: `Cucina ${colonne}`, indirizzo: 'prova', colonne, predefinita: true });
+    for (const tavolo of ['12', 'Gazebo grande n. 104', undefined]) {
+      const o = await prenotaOrdine(db, null, { canale: 'cliente', tavolo, righe: [{ prodottoId: pizza, quantita: 1 }] });
+      await incassaOrdine(db, cassa, o.id, 'contanti');
+      const [lavoro] = await prossimeStampe(db, opzioni);
+      const testo = testoDaEscpos(lavoro!.dati);
+      if (tavolo) assert.ok(testo.includes(tavolo), testo);
+      else assert.doesNotMatch(testo, /TAVOLO/);
+      if (tavolo === '12') assert.match(testo, /TAVOLO 12/);
+      await segnaStampata(db, lavoro!.id);
+    }
+  }
 });

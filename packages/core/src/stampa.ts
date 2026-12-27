@@ -266,8 +266,8 @@ async function datiComanda(
   s: Stampante,
   formato: (iso: string, o: Intl.DateTimeFormatOptions) => string,
 ): Promise<DatiComanda | null> {
-  const o = await db.get<{ numero: number; totale_cent: number; metodo: string; creato_at: string; evento: string; data: string }>(
-    `SELECT o.numero, o.totale_cent, o.metodo, COALESCE(o.pagato_at, o.creato_at) AS creato_at, e.nome AS evento, e.data
+  const o = await db.get<{ numero: number; totale_cent: number; metodo: string; creato_at: string; tavolo: string | null; evento: string; data: string }>(
+    `SELECT o.numero, o.tavolo, o.totale_cent, o.metodo, COALESCE(o.pagato_at, o.creato_at) AS creato_at, e.nome AS evento, e.data
      FROM ordini o JOIN eventi e ON e.id = o.evento_id WHERE o.id = ?`,
     [ordineId],
   );
@@ -290,6 +290,7 @@ async function datiComanda(
     data: new Date(`${o.data}T12:00:00Z`).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }),
     ora: formato(o.creato_at, { hour: '2-digit', minute: '2-digit' }),
     numero: o.numero,
+    tavolo: o.tavolo,
     destinazione: s.nome,
     indice: stampanti.findIndex((x) => x.id === s.id) + 1,
     fogli: stampanti.length,
